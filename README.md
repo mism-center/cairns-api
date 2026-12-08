@@ -74,6 +74,43 @@ Every recommended tool is cited and appears in `evidence` with its **source**
 carries the full source record — for BioModels/MISM this includes
 `raw_metadata`, the untouched API response, so no field is ever dropped.
 
+### `POST /search`
+Keyword search over flat search records (one per indexed resource, from any catalog),
+with filters, facet counts, sorting and paging. Backed by a SQLite FTS5 index at
+`SEARCH_SQLITE_PATH`.
+```jsonc
+// request (every field optional)
+{ "mode": "keyword",                 // "semantic" is reserved; returns 501 for now
+  "query": "chemotaxis",             // null/empty = browse everything
+  "filters": { "resource_type": ["model"], "organisms": ["ncbitaxon:562"],
+               "mdsc.runnable": [true], "created_at": { "gte": "2026-01-01", "lte": "2026-06-30" } },
+  "aggs": { "resource_type": {}, "organisms": { "size": 20 } },
+  "sort": { "field": "_score", "order": "desc" },   // _score | name | created_at | updated_at
+  "limit": 25, "offset": 0 }
+
+// response
+{ "total": 3,
+  "results": [ { "record": { "id": "mdsc:…", "name": "viva-munk", "...": "..." }, "score": 7.42, "why_matched": [] } ],
+  "aggs": { "organisms": { "buckets": [ { "key": "ncbitaxon:562", "label": "Escherichia coli", "count": 3 } ],
+                           "truncated": false } } }
+```
+- Every word in `query` must match; the last word also matches as a prefix. Punctuation
+  and operators are ignored. Searched: `name`, `id`/`alternate_ids`, `short_description`,
+  `description`, publication titles, and the labels of every term field.
+- Filterable / facetable: `resource_type`, `catalogs`, `format_tags`, `model_scales`,
+  `mdsc.runnable`, and the term fields (`organisms`, `topics`, `infectious_agents`,
+  `health_conditions`, `biological_processes`, `molecular_entities`, `proteins_genes`,
+  `model_class`, `formalism`). Term values are keyed by CURIE when set, otherwise by label.
+- Values within one filter are OR'd; different filters are AND'd. A record with no value
+  for a field never matches a filter on it. An empty value list is ignored.
+- Each facet's counts apply every filter except its own. Values selected in `filters`
+  always come back in that facet's buckets. `size` defaults to 10, max 100.
+- A record whose `source_repository:source_identifier` equals another record's `id`
+  replaces it and inherits its `catalogs`.
+
+Load records with `db_builder/ingest_search_records.py --catalog <name> --input <records.json>`;
+each run replaces that catalog's full set.
+
 ### `GET /health`
 Readiness probe — checks Qdrant, the LLM backend, and the KG index.
 
@@ -113,6 +150,11 @@ cairns_api/
 │   ├── databases/
 │   │   ├── sqlite_kg.py            Reads the SQLite knowledge graph (KG source of truth).
 │   │   └── qdrant.py               Qdrant vector-store access.
+│   ├── search/                     Keyword search (POST /search).
+│   │   ├── records.py              The search record and its filterable/facetable fields.
+│   │   ├── store.py                SQLite FTS5 index; per-catalog replace + import merging.
+│   │   ├── query.py                Request/response contract and query execution.
+│   │   └── api.py                  The /search router.
 │   ├── util/                       Prompt loading, chat-history formatting, helpers.
 │   ├── guardrails/input_guard.py   Optional input filtering (off by default).
 │   └── config.py                   All settings from environment variables.
@@ -134,8 +176,12 @@ cairns_api/
 │   ├── qdrant_loader_toodb.py  Loads embeddings into a Qdrant collection (QV index).
 │   ├── build_kg_sqlite.py     Builds the SQLite knowledge graph (KG index);
 │   │                            stores `source` + full `metadata_json` per tool.
-│   └── tooldb_utils.py        Record→document mapping; preserves `source`
-│                                and the full record (as `metadata`).
+│   ├── tooldb_utils.py        Record→document mapping; preserves `source`
+│   │                            and the full record (as `metadata`).
+│   └── ingest_search_records.py  Loads one catalog's search records into the
+│                                keyword-search index.
+│
+├── tests/                    pytest suite (`pip install -r requirements-dev.txt && pytest`).
 │
 ├── scripts/
 │   └── build_indexes.sh       Orchestrates the whole build: fetch (skipped by
@@ -231,6 +277,7 @@ All via environment (see `.env.example`). Key ones:
 | `OPENAI_API_KEY` / `OPENAI_BASE_URL` / `OPENAI_CHAT_MODEL` / `OPENAI_EMBED_MODEL` | cloud backend |
 | `QDRANT_URL` / `TOOLDB_QDRANT_COLLECTION` | vector store |
 | `KG_SQLITE_PATH` | knowledge-graph file |
+| `SEARCH_SQLITE_PATH` | keyword-search index file |
 | `TOOLDB_JSON_PATH` | input ToolDB catalog |
 | `TOOLDB_LIMIT` / `BIOMODELS_LIMIT` / `BIOMODELS_QUERY` / `FETCH_BIOMODELS` | ToolDB/BioModels index build inputs |
 | `MISM_LIMIT` / `MISM_BASE_URL` / `FETCH_MISM` | MISM_models index build inputs |

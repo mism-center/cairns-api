@@ -67,6 +67,11 @@ KG_SQLITE_PATH = os.getenv(
     os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "db_builder", "output", "tooldb_kg.sqlite"),
 )
 
+SEARCH_SQLITE_PATH = os.getenv(
+    "SEARCH_SQLITE_PATH",
+    os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "data", "search.sqlite"),
+)
+
 TMP_DIR = os.getenv("TMP_DIR", os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "tmp"))
 ENVIRONMENT = os.getenv("ENVIRONMENT", "production")
 APP_ID = os.getenv("APP_ID", "QV_KG_NO_ROUTE")

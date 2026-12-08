@@ -12,6 +12,7 @@ data:
   TOOLDB_QDRANT_COLLECTION: {{ .Values.vectorStore.collection | quote }}
   KG_BACKEND: "sqlite"
   KG_SQLITE_PATH: {{ printf "%s/tooldb_kg.sqlite" (trimSuffix "/" .Values.persistence.mountPath) | quote }}
+  SEARCH_SQLITE_PATH: {{ printf "%s/search.sqlite" (trimSuffix "/" .Values.persistence.mountPath) | quote }}
   TMP_DIR: {{ printf "%s/tmp" (trimSuffix "/" .Values.persistence.mountPath) | quote }}
   LOG_FILE_PATH: {{ printf "%s/cairns.log" (trimSuffix "/" .Values.persistence.mountPath) | quote }}
 {{- if eq .Values.llm.backend "ollama" }}

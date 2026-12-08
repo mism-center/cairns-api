@@ -28,6 +28,8 @@ from pydantic import BaseModel, Field
 
 import config  # noqa: F401  (validates env wiring; from cairns/ on PYTHONPATH)
 from agents.route_agentic_graph import graph
+from search.api import build_router as build_search_router
+from search.store import SearchStore
 
 
 # ── async runner (one background loop for the whole process) ───────────────────
@@ -101,6 +103,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]
 )
+app.include_router(build_search_router(SearchStore(config.SEARCH_SQLITE_PATH)))
 
 
 def _card_from(raw: dict) -> EvidenceCard:
@@ -133,7 +136,11 @@ def root() -> dict[str, Any]:
         "service": "CAIRNS Recommendation API",
         "version": "1.0.0",
         "sources": ["tooldb", "biomodels"],
-        "endpoints": {"POST /recommend": "ask a question", "GET /health": "readiness"},
+        "endpoints": {
+            "POST /recommend": "ask a question",
+            "POST /search": "keyword search with filters and facets",
+            "GET /health": "readiness",
+        },
         "backend": config.MODEL_BACKEND,
     }
 
