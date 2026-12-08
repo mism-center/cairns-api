@@ -49,7 +49,7 @@ CHOPCHOP = rec(
     resource_type="tool",
     name="CHOPCHOP",
     description="Selects target sites for CRISPR-directed mutagenesis.",
-    topics=[{"label": "Genomics", "curie": "edam:topic_0622"}],
+    topics=[{"label": "Genomics", "curie": "edam.topic:0622"}],
 )
 
 
@@ -236,7 +236,7 @@ def test_withdrawn_import_restores_the_upstream_record(store):
 
 def test_replace_catalog_drops_records_no_longer_supplied(store):
     stats = store.replace_catalog("mdsc", [VIVA])
-    assert stats == {"records": 1, "removed": 1}
+    assert stats == {"records": 1, "changed": 0, "removed": 1}
     assert "mdsc:runner" not in ids(search(store))
     assert search(store, query="runnable").total == 0
 

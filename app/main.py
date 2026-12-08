@@ -20,6 +20,8 @@ import asyncio
 import os
 import threading
 import time
+from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import FastAPI, Response
@@ -29,7 +31,9 @@ from pydantic import BaseModel, Field
 import config  # noqa: F401  (validates env wiring; from cairns/ on PYTHONPATH)
 from agents.route_agentic_graph import graph
 from search.api import build_router as build_search_router
+from search.sources.mdsc import MdscSource
 from search.store import SearchStore
+from search.sync import CatalogSync, catalog_sources
 
 
 # ── async runner (one background loop for the whole process) ───────────────────
@@ -94,16 +98,37 @@ class RecommendResponse(BaseModel):
 # pod directly) and "/cairns/health" (through the ingress) both resolve.
 ROOT_PATH = os.getenv("ROOT_PATH", "").rstrip("/")
 
+search_store = SearchStore(config.SEARCH_SQLITE_PATH)
+search_sync = CatalogSync(
+    search_store,
+    catalog_sources(
+        Path(config.SEARCH_RECORDS_DIR),
+        [MdscSource(config.MDSC_API_URL, config.MDSC_PUBLIC_URL)] if config.MDSC_API_URL else [],
+    ),
+    config.SEARCH_SYNC_INTERVAL_SECONDS,
+)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    search_sync.start()
+    try:
+        yield
+    finally:
+        search_sync.stop()
+
+
 app = FastAPI(
     title="CAIRNS Recommendation API",
     description="Evidence-grounded computational-tool recommendations (ToolDB + BioModels).",
     version="1.0.0",
     root_path=ROOT_PATH,
+    lifespan=lifespan,
 )
 app.add_middleware(
     CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]
 )
-app.include_router(build_search_router(SearchStore(config.SEARCH_SQLITE_PATH)))
+app.include_router(build_search_router(search_store))
 
 
 def _card_from(raw: dict) -> EvidenceCard:
@@ -174,6 +199,9 @@ def health(response: Response) -> dict[str, Any]:
     kg_ok = os.path.exists(config.KG_SQLITE_PATH)
     status["checks"]["kg_index"] = "ok" if kg_ok else "missing"
     status["ok"] &= kg_ok
+
+    # Informational only: a failing catalog sync leaves search serving its last good records.
+    status["checks"]["search_sync"] = search_sync.describe()
 
     # Non-2xx when degraded -> readiness probe pulls the pod out of the Service.
     if not status["ok"]:

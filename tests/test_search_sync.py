@@ -1,0 +1,192 @@
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+
+import pytest
+
+import build_search_records
+from search.query import SearchRequest, run_search
+from search.records import SearchRecord
+from search.store import SearchStore
+from search.sync import CatalogSync, FileSource, catalog_sources
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def rec(record_id: str, name: str) -> SearchRecord:
+    return SearchRecord(id=record_id, catalogs=[record_id.split(":")[0]], resource_type="model", name=name)
+
+
+def names(store: SearchStore, **body) -> list[str]:
+    conn = store.connect()
+    try:
+        resp = run_search(conn, SearchRequest.model_validate({"sort": {"field": "name"}, **body}))
+        return [r.record.name for r in resp.results]
+    finally:
+        conn.close()
+
+
+def pks(store: SearchStore) -> dict[str, int]:
+    conn = store.connect()
+    try:
+        return {row["id"]: row["pk"] for row in conn.execute("SELECT id, pk FROM records")}
+    finally:
+        conn.close()
+
+
+@pytest.fixture
+def store(tmp_path) -> SearchStore:
+    return SearchStore(tmp_path / "search.sqlite")
+
+
+def test_reingesting_unchanged_records_rewrites_nothing(store):
+    records = [rec("mdsc:a", "alpha"), rec("mdsc:b", "beta")]
+    assert store.replace_catalog("mdsc", records)["changed"] == 2
+    before = pks(store)
+    assert store.replace_catalog("mdsc", records) == {"records": 2, "changed": 0, "removed": 0}
+    assert pks(store) == before
+
+
+def test_changed_record_is_reindexed(store):
+    store.replace_catalog("mdsc", [rec("mdsc:a", "alpha"), rec("mdsc:b", "beta")])
+    stats = store.replace_catalog("mdsc", [rec("mdsc:a", "gamma"), rec("mdsc:b", "beta")])
+    assert stats["changed"] == 1
+    assert names(store, query="gamma") == ["gamma"]
+    assert names(store, query="alpha") == []
+
+
+def test_catalog_signature_is_recorded(store):
+    store.replace_catalog("tooldb", [rec("tooldb:x", "x")], signature="123:456")
+    assert store.catalog_signature("tooldb") == "123:456"
+    assert store.catalog_signature("biomodels") is None
+
+
+def write_records(path: Path, records: list[SearchRecord], mtime_ns: int) -> None:
+    path.write_text(json.dumps([json.loads(r.model_dump_json()) for r in records]), encoding="utf-8")
+    os.utime(path, ns=(mtime_ns, mtime_ns))
+
+
+class CountingStore(SearchStore):
+    def __init__(self, path):
+        super().__init__(path)
+        self.replaced: list[str] = []
+
+    def replace_catalog(self, catalog, records, signature=None):
+        self.replaced.append(catalog)
+        return super().replace_catalog(catalog, records, signature)
+
+
+def test_file_catalog_reloads_only_when_the_file_changes(tmp_path):
+    store = CountingStore(tmp_path / "search.sqlite")
+    records_dir = tmp_path / "records"
+    records_dir.mkdir()
+    path = records_dir / "tooldb.json"
+    write_records(path, [rec("tooldb:x", "xenon")], mtime_ns=1_000_000_000)
+    sync = CatalogSync(store, catalog_sources(records_dir, []), interval_seconds=60)
+
+    sync.run_once()
+    sync.run_once()
+    assert store.replaced == ["tooldb"]
+    assert names(store) == ["xenon"]
+
+    write_records(path, [rec("tooldb:x", "xenon"), rec("tooldb:y", "yttrium")], mtime_ns=2_000_000_000)
+    sync.run_once()
+    assert store.replaced == ["tooldb", "tooldb"]
+    assert names(store) == ["xenon", "yttrium"]
+
+
+def test_file_catalog_is_skipped_after_restart_when_unchanged(tmp_path):
+    records_dir = tmp_path / "records"
+    records_dir.mkdir()
+    write_records(records_dir / "tooldb.json", [rec("tooldb:x", "xenon")], mtime_ns=1_000_000_000)
+    CatalogSync(SearchStore(tmp_path / "s.sqlite"), catalog_sources(records_dir, []), 60).run_once()
+
+    restarted = CountingStore(tmp_path / "s.sqlite")
+    CatalogSync(restarted, catalog_sources(records_dir, []), 60).run_once()
+    assert restarted.replaced == []
+
+
+class LiveSource:
+    catalog = "mdsc"
+
+    def __init__(self, records):
+        self.records = records
+        self.error: Exception | None = None
+
+    def signature(self):
+        return None
+
+    def load(self):
+        if self.error:
+            raise self.error
+        return self.records
+
+
+def test_failing_source_keeps_its_previous_records(store):
+    live = LiveSource([rec("mdsc:a", "alpha")])
+    sync = CatalogSync(store, catalog_sources(None, [live]), interval_seconds=60)
+    sync.run_once()
+    assert sync.describe()["mdsc"].startswith("ok")
+
+    live.error = ConnectionError("MDSC unreachable")
+    sync.run_once()
+    assert names(store) == ["alpha"]
+    assert sync.describe()["mdsc"].startswith("failing (last ok ")
+    assert "ConnectionError: MDSC unreachable" in sync.describe()["mdsc"]
+
+
+def test_live_source_wins_over_a_file_for_the_same_catalog(store, tmp_path):
+    write_records(tmp_path / "mdsc.json", [rec("mdsc:stale", "stale")], mtime_ns=1_000_000_000)
+    sync = CatalogSync(store, catalog_sources(tmp_path, [LiveSource([rec("mdsc:a", "alpha")])]), 60)
+    sync.run_once()
+    assert names(store) == ["alpha"]
+
+
+def test_background_thread_syncs_on_start(store):
+    sync = CatalogSync(store, catalog_sources(None, [LiveSource([rec("mdsc:a", "alpha")])]), 3600)
+    sync.start()
+    try:
+        deadline = time.time() + 5
+        while "mdsc" not in sync.status and time.time() < deadline:
+            time.sleep(0.02)
+    finally:
+        sync.stop()
+    assert names(store) == ["alpha"]
+
+
+def test_interval_must_be_positive(store):
+    with pytest.raises(ValueError):
+        CatalogSync(store, catalog_sources(None, []), 0)
+
+
+def test_build_writes_per_catalog_files_the_sync_can_load(tmp_path):
+    fetched = [
+        {"_id": "biomodels_biomd0000000001", "raw_metadata": {"submissionId": "MODEL6613849442", "name": "EPSP"}},
+        {"_id": "broken", "raw_metadata": {"name": "no submissionId"}},
+    ]
+    (tmp_path / "biomodels.json").write_text(json.dumps(fetched), encoding="utf-8")
+    out = tmp_path / "search_records"
+
+    build_search_records.main(
+        [
+            "--biomodels", str(tmp_path / "biomodels.json"),
+            "--tooldb", str(REPO / "examples" / "tooldb_demo.json"),
+            "--tooldb-limit", "3",
+            "--output-dir", str(out),
+        ]
+    )
+
+    assert sorted(p.name for p in out.iterdir()) == ["biomodels.json", "tooldb.json"]
+    assert [r.id for r in FileSource(out / "biomodels.json").load()] == ["biomodels:MODEL6613849442"]
+    assert len(FileSource(out / "tooldb.json").load()) == 3
+
+
+def test_build_leaves_existing_file_when_source_is_missing(tmp_path):
+    out = tmp_path / "search_records"
+    out.mkdir()
+    (out / "biomodels.json").write_text("[]", encoding="utf-8")
+    build_search_records.main(["--biomodels", str(tmp_path / "absent.json"), "--output-dir", str(out)])
+    assert (out / "biomodels.json").read_text(encoding="utf-8") == "[]"

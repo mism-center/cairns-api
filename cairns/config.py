@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from langfuse import Langfuse
 
@@ -71,6 +72,16 @@ SEARCH_SQLITE_PATH = os.getenv(
     "SEARCH_SQLITE_PATH",
     os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "data", "search.sqlite"),
 )
+SEARCH_RECORDS_DIR = os.getenv("SEARCH_RECORDS_DIR") or os.path.join(
+    os.path.dirname(os.path.realpath(__file__)), "..", "data", "search_records"
+)
+SEARCH_SYNC_INTERVAL_SECONDS = float(os.getenv("SEARCH_SYNC_INTERVAL_SECONDS") or 60)
+# Empty disables the MDSC poll.
+MDSC_API_URL = (os.getenv("MDSC_API_URL") or "").rstrip("/")
+_mdsc_api = urlsplit(MDSC_API_URL)
+MDSC_PUBLIC_URL = (
+    os.getenv("MDSC_PUBLIC_URL") or (f"{_mdsc_api.scheme}://{_mdsc_api.netloc}" if MDSC_API_URL else "")
+).rstrip("/")
 
 TMP_DIR = os.getenv("TMP_DIR", os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "tmp"))
 ENVIRONMENT = os.getenv("ENVIRONMENT", "production")

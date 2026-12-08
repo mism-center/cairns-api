@@ -108,8 +108,21 @@ with filters, facet counts, sorting and paging. Backed by a SQLite FTS5 index at
 - A record whose `source_repository:source_identifier` equals another record's `id`
   replaces it and inherits its `catalogs`.
 
-Load records with `db_builder/ingest_search_records.py --catalog <name> --input <records.json>`;
-each run replaces that catalog's full set.
+**How records get in.** A background thread in the API is the index's only writer. Every
+`SEARCH_SYNC_INTERVAL_SECONDS` (default 60) it:
+- re-pulls MDSC's public models from `MDSC_API_URL` and makes them the `mdsc` catalog's
+  full set, so publishes, withdrawals and superseded versions show up within one interval.
+  A failed pull keeps the previous MDSC records;
+- loads any `<catalog>.json` in `SEARCH_RECORDS_DIR` whose file changed since it was last
+  loaded. `build_indexes.sh` writes `biomodels.json` and `tooldb.json` there
+  (`db_builder/build_search_records.py`).
+
+`GET /health` reports each catalog's sync status under `checks.search_sync` (informational;
+it doesn't affect readiness). Ontology terms carry Bioregistry-normalized CURIEs
+(e.g. `ncbitaxon:9606`, `go:0019226`, `edam.topic:0622`) where the source gives an IRI.
+
+Without the API running (local dev), `db_builder/ingest_search_records.py --catalog <name>
+--input <records.json>` loads one catalog's records into the index directly.
 
 ### `GET /health`
 Readiness probe — checks Qdrant, the LLM backend, and the KG index.
@@ -154,7 +167,10 @@ cairns_api/
 │   │   ├── records.py              The search record and its filterable/facetable fields.
 │   │   ├── store.py                SQLite FTS5 index; per-catalog replace + import merging.
 │   │   ├── query.py                Request/response contract and query execution.
-│   │   └── api.py                  The /search router.
+│   │   ├── api.py                  The /search router.
+│   │   ├── sync.py                 Background sync: MDSC poll + search-record files.
+│   │   ├── curies.py               IRI → Bioregistry CURIE; CURIE prefix → term field.
+│   │   └── sources/                BioModels, ToolDB and MDSC → search records.
 │   ├── util/                       Prompt loading, chat-history formatting, helpers.
 │   ├── guardrails/input_guard.py   Optional input filtering (off by default).
 │   └── config.py                   All settings from environment variables.
@@ -178,8 +194,10 @@ cairns_api/
 │   │                            stores `source` + full `metadata_json` per tool.
 │   ├── tooldb_utils.py        Record→document mapping; preserves `source`
 │   │                            and the full record (as `metadata`).
+│   ├── build_search_records.py  BioModels + ToolDB → per-catalog search-record
+│   │                            files the API's search sync loads.
 │   └── ingest_search_records.py  Loads one catalog's search records into the
-│                                keyword-search index.
+│                                keyword-search index directly (local dev).
 │
 ├── tests/                    pytest suite (`pip install -r requirements-dev.txt && pytest`).
 │
@@ -278,6 +296,9 @@ All via environment (see `.env.example`). Key ones:
 | `QDRANT_URL` / `TOOLDB_QDRANT_COLLECTION` | vector store |
 | `KG_SQLITE_PATH` | knowledge-graph file |
 | `SEARCH_SQLITE_PATH` | keyword-search index file |
+| `SEARCH_RECORDS_DIR` | per-catalog search-record files the API loads when they change |
+| `SEARCH_SYNC_INTERVAL_SECONDS` | how often the API re-pulls MDSC and checks `SEARCH_RECORDS_DIR` (default 60) |
+| `MDSC_API_URL` / `MDSC_PUBLIC_URL` | MDSC API to poll (empty disables) / landing-page host (default: the API's host) |
 | `TOOLDB_JSON_PATH` | input ToolDB catalog |
 | `TOOLDB_LIMIT` / `BIOMODELS_LIMIT` / `BIOMODELS_QUERY` / `FETCH_BIOMODELS` | ToolDB/BioModels index build inputs |
 | `MISM_LIMIT` / `MISM_BASE_URL` / `FETCH_MISM` | MISM_models index build inputs |
@@ -332,6 +353,8 @@ helm upgrade cairns ./helm/cairns-api -n model-discovery --set indexBuild.enable
 | `llm.openai.existingSecret` | `""` | Secret holding `OPENAI_API_KEY` (preferred over inline) |
 | `persistence.*` | `10Gi`, RWO | PVC for the KG sqlite + build artifacts |
 | `indexBuild.enabled` | `false` | run the one-off ToolDB+BioModels index build Job |
+| `search.syncIntervalSeconds` | `60` | keyword-search sync interval |
+| `search.mdsc.apiUrl` / `search.mdsc.publicUrl` | mism-dev API / `""` | MDSC poll source / landing-page host |
 
 ### Qdrant: bundled or external
 

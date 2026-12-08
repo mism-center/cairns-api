@@ -26,7 +26,10 @@ def main() -> None:
     data = json.loads(Path(args.input).read_text(encoding="utf-8"))
     records = [SearchRecord.model_validate(item) for item in data]
     stats = SearchStore(args.output).replace_catalog(args.catalog, records)
-    print(f"[search] {args.catalog}: {stats['records']} records, {stats['removed']} removed → {args.output}")
+    print(
+        f"[search] {args.catalog}: {stats['records']} records "
+        f"({stats['changed']} changed, {stats['removed']} removed) → {args.output}"
+    )
 
 
 if __name__ == "__main__":

@@ -27,6 +27,12 @@ CREATE TABLE IF NOT EXISTS source_records (
 CREATE INDEX IF NOT EXISTS idx_source_records_catalog ON source_records(catalog);
 CREATE INDEX IF NOT EXISTS idx_source_records_replaces ON source_records(replaces);
 
+CREATE TABLE IF NOT EXISTS catalog_state (
+    catalog TEXT PRIMARY KEY,
+    signature TEXT,
+    synced_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS records (
     pk INTEGER PRIMARY KEY,
     id TEXT NOT NULL UNIQUE,
@@ -91,8 +97,13 @@ class SearchStore:
             self._schema_ready = True
         return conn
 
-    def replace_catalog(self, catalog: str, records: Iterable[SearchRecord]) -> dict[str, int]:
-        """Make `records` the complete set this catalog supplies; anything it supplied before and omits now is removed."""
+    def replace_catalog(
+        self, catalog: str, records: Iterable[SearchRecord], signature: Optional[str] = None
+    ) -> dict[str, int]:
+        """Make `records` the complete set this catalog supplies; anything it supplied before and omits now is removed.
+
+        `signature` identifies the input (e.g. a file's mtime and size) and is returned by catalog_signature().
+        """
         if not catalog or ":" in catalog:
             raise ValueError(f"invalid catalog name: {catalog!r}")
         incoming: dict[str, SearchRecord] = {}
@@ -102,26 +113,35 @@ class SearchStore:
             if record.id in incoming:
                 raise ValueError(f"duplicate record id {record.id!r}")
             incoming[record.id] = record
+        incoming_json = {record_id: r.model_dump_json() for record_id, r in incoming.items()}
 
         conn = self.connect()
         try:
             conn.execute("BEGIN IMMEDIATE")
             previous = {
-                row["id"]: row["replaces"]
-                for row in conn.execute("SELECT id, replaces FROM source_records WHERE catalog = ?", (catalog,))
+                row["id"]: (row["replaces"], row["record_json"])
+                for row in conn.execute(
+                    "SELECT id, replaces, record_json FROM source_records WHERE catalog = ?", (catalog,)
+                )
             }
-            conn.execute("DELETE FROM source_records WHERE catalog = ?", (catalog,))
+            removed = set(previous) - set(incoming)
+            changed = {i for i in incoming if i not in previous or previous[i][1] != incoming_json[i]}
+            conn.executemany("DELETE FROM source_records WHERE id = ?", [(i,) for i in removed])
             conn.executemany(
-                "INSERT INTO source_records (id, catalog, replaces, record_json) VALUES (?, ?, ?, ?)",
-                [(r.id, catalog, r.replaces, r.model_dump_json()) for r in incoming.values()],
+                "INSERT OR REPLACE INTO source_records (id, catalog, replaces, record_json) VALUES (?, ?, ?, ?)",
+                [(i, catalog, incoming[i].replaces, incoming_json[i]) for i in changed],
             )
 
-            touched = set(previous) | set(incoming)
-            touched |= {t for t in previous.values() if t}
-            touched |= {r.replaces for r in incoming.values() if r.replaces}
+            touched = removed | changed
+            touched |= {previous[i][0] for i in touched if i in previous and previous[i][0]}
+            touched |= {incoming[i].replaces for i in touched if i in incoming and incoming[i].replaces}
             touched |= self._replacers_of(conn, touched)
             for record_id in touched:
                 self._refresh(conn, record_id)
+            conn.execute(
+                "INSERT OR REPLACE INTO catalog_state (catalog, signature, synced_at) VALUES (?, ?, ?)",
+                (catalog, signature, normalize_ts(datetime.now(timezone.utc))),
+            )
             conn.execute("COMMIT")
         except BaseException:
             if conn.in_transaction:
@@ -130,7 +150,15 @@ class SearchStore:
         finally:
             conn.close()
 
-        return {"records": len(incoming), "removed": len(set(previous) - set(incoming))}
+        return {"records": len(incoming), "changed": len(changed), "removed": len(removed)}
+
+    def catalog_signature(self, catalog: str) -> Optional[str]:
+        conn = self.connect()
+        try:
+            row = conn.execute("SELECT signature FROM catalog_state WHERE catalog = ?", (catalog,)).fetchone()
+            return row["signature"] if row else None
+        finally:
+            conn.close()
 
     @staticmethod
     def _replacers_of(conn: sqlite3.Connection, ids: set[str]) -> set[str]:

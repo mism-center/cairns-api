@@ -13,6 +13,10 @@ data:
   KG_BACKEND: "sqlite"
   KG_SQLITE_PATH: {{ printf "%s/tooldb_kg.sqlite" (trimSuffix "/" .Values.persistence.mountPath) | quote }}
   SEARCH_SQLITE_PATH: {{ printf "%s/search.sqlite" (trimSuffix "/" .Values.persistence.mountPath) | quote }}
+  SEARCH_RECORDS_DIR: {{ printf "%s/search_records" (trimSuffix "/" .Values.persistence.mountPath) | quote }}
+  SEARCH_SYNC_INTERVAL_SECONDS: {{ .Values.search.syncIntervalSeconds | quote }}
+  MDSC_API_URL: {{ .Values.search.mdsc.apiUrl | quote }}
+  MDSC_PUBLIC_URL: {{ .Values.search.mdsc.publicUrl | quote }}
   TMP_DIR: {{ printf "%s/tmp" (trimSuffix "/" .Values.persistence.mountPath) | quote }}
   LOG_FILE_PATH: {{ printf "%s/cairns.log" (trimSuffix "/" .Values.persistence.mountPath) | quote }}
 {{- if eq .Values.llm.backend "ollama" }}

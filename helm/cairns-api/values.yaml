@@ -51,6 +51,16 @@ qdrant:
   resources: {}
   #   requests: {cpu: 500m, memory: 2Gi}
 
+# ── Keyword search ───────────────────────────────────────────────────────────
+search:
+  # How often the API re-pulls MDSC and checks for new BioModels/ToolDB search-record files.
+  syncIntervalSeconds: 60
+  mdsc:
+    # Empty disables the MDSC poll.
+    apiUrl: "https://mism-dev.renci.org/api/v1"
+    # Landing pages are <publicUrl>/models/<id>. Empty = scheme and host of apiUrl.
+    publicUrl: ""
+
 # ── NetworkPolicy ─────────────────────────────────────────────────────────────
 # Turn on in namespaces that default-deny ingress: opens API/job -> Qdrant and
 # ingress-controller -> API. See templates/networkpolicy.yaml.
