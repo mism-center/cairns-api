@@ -131,8 +131,11 @@ indexBuild:
     limits: {cpu: 500m, memory: 8Gi}
 
 resources:
-  requests: {cpu: 250m, memory: 1Gi}
-  limits: {memory: 4Gi}
+  # Explicit CPU and ephemeral-storage limits: under a namespace LimitRange default (mism-test on
+  # sterling: 250m CPU, 256Mi ephemeral) search gets CPU-throttled, and the pod is evicted once the
+  # node-local search index (search.indexSizeLimit) outgrows the ephemeral default.
+  requests: {cpu: 250m, memory: 1Gi, ephemeral-storage: 1Gi}
+  limits: {cpu: "2", memory: 4Gi, ephemeral-storage: 3Gi}
 
 # Graph compile + model warm-up can take a while on first boot.
 startupProbe:
