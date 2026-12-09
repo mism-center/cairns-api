@@ -109,7 +109,9 @@ extraEnv:
 # Creates a Job per release revision; re-run by bumping the revision.
 indexBuild:
   enabled: false
-  tooldbJsonPath: /data/tooldb.json   # place the catalog on the PVC first
+  tooldbJsonPath: /data/tooldb.json   # place the catalog on the PVC first, or set fetchTooldb
+  # "true" = download the catalog (NIAID Data Ecosystem ComputationalTool records) to tooldbJsonPath.
+  fetchTooldb: "false"
   toolDbLimit: "0"                    # 0 = all
   biomodelsLimit: "200"               # 0 = all
   biomodelsQuery: "*"

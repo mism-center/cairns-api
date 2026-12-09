@@ -68,6 +68,8 @@ spec:
               value: {{ .Values.indexBuild.forceRebuildSources | quote }}
             - name: BIOMODELS_BASE
               value: {{ .Values.indexBuild.biomodelsBaseUrl | quote }}
+            - name: FETCH_TOOLDB
+              value: {{ .Values.indexBuild.fetchTooldb | quote }}
             - name: SEARCH_ONLY
               value: {{ .Values.indexBuild.searchOnly | quote }}
             # Keep every artifact on the PVC, not in the ephemeral image layer.

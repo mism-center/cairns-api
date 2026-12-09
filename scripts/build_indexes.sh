@@ -66,6 +66,14 @@ else
     echo "[1/5] skipping BioModels fetch (FETCH_BIOMODELS=false); reusing $DATA/biomodels.json if present"
   fi
 
+  # 1a) ToolDB from the NIAID Data Ecosystem (skip with FETCH_TOOLDB=false — default, use TOOLDB_JSON_PATH as is)
+  if [[ "${FETCH_TOOLDB:-false}" == "true" ]]; then
+    echo "[1/5] fetching ToolDB (NIAID Data Ecosystem ComputationalTool records) → $TOOLDB_JSON_PATH"
+    "$PY" db_builder/tooldb_fetch.py --output "$TOOLDB_JSON_PATH"
+  else
+    echo "[1/5] skipping ToolDB fetch (FETCH_TOOLDB=false); using $TOOLDB_JSON_PATH"
+  fi
+
   # 1b) MISM_models (skip with FETCH_MISM=false — default, reuse existing data/mism_models.json)
   if [[ "${FETCH_MISM:-false}" == "true" ]]; then
     echo "[1/5] fetching MISM_models (base_url=$MISM_BASE_URL limit=$MISM_LIMIT)"

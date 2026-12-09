@@ -26,7 +26,7 @@ cp .env.example .env                 # edit if needed (backend, limits…)
 
 # ToolDB catalog. For a quick trial, use the bundled 50-tool demo:
 cp examples/tooldb_demo.json data/tooldb.json
-# (For the full catalog, ask the maintainer for the ToolDB JSON and copy it here instead.)
+# (For the full catalog, set FETCH_TOOLDB=true: the build downloads it from the NIAID Data Ecosystem.)
 
 docker compose up -d                 # starts qdrant + ollama + api
 
@@ -274,7 +274,7 @@ FETCH_BIOMODELS=true FETCH_MISM=true FORCE_REBUILD_SOURCES=true \
 | **BioModels** | not needed | fetched from the public API during the build (opt-in refresh; see above) |
 | **MISM_models** | not needed | fetched from the public API during the build (opt-in refresh; see above) |
 | **ToolDB — demo (50 tools)** | ✅ yes, `examples/tooldb_demo.json` | just copy it to `data/tooldb.json` — enough to try the API |
-| **ToolDB — full catalog** | ❌ no (too large) | ask the maintainer for the full JSON, copy it to `data/tooldb.json` |
+| **ToolDB — full catalog** | ❌ no (too large) | `FETCH_TOOLDB=true` downloads the NIAID Data Ecosystem's ComputationalTool records (~34k, from bio.tools) to `TOOLDB_JSON_PATH` (`db_builder/tooldb_fetch.py`) |
 
 Built indexes, `.env`, and the full data are **git-ignored** — the repo carries
 code + the small demo dataset only.

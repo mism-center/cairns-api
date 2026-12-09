@@ -233,6 +233,43 @@ def test_every_tooldb_demo_record_converts():
     assert len({r.id for r in records}) == len(demo)
 
 
+NDE_TOOL = {
+    "@type": "ComputationalTool",
+    "_id": "biotools_exampletool",
+    "identifier": "exampletool",
+    "name": "ExampleTool",
+    "url": "https://bio.tools/exampletool",
+    "author": [
+        {"@type": "Person", "name": "Ana Author", "email": "ana@example.org", "url": "https://orcid.org/0000-0000-0000-000X"},
+        {"@type": "Person", "name": "Ben Builder"},
+        {"@type": "Organization", "name": "Example Institute"},
+    ],
+    "softwareVersion": ["1", "2", "3"],
+    "license": "Apache-2.0",
+    "datePublished": "2016-03-11",
+    "dateModified": "2023-08-03",
+}
+
+
+def test_tooldb_nde_people_version_and_dates():
+    record = tooldb.to_search_record(NDE_TOOL)
+    assert [(a.name, a.orcid, a.role) for a in record.authors] == [
+        ("Ana Author", "0000-0000-0000-000X", "author"),
+        ("Ben Builder", None, "author"),
+    ]
+    assert record.version == "3"
+    assert record.license == "Apache-2.0"
+    assert record.date_published == date(2016, 3, 11)
+    assert record.created_at == datetime(2016, 3, 11, tzinfo=timezone.utc)
+    assert record.updated_at == datetime(2023, 8, 3, tzinfo=timezone.utc)
+    assert "ana@example.org" not in record.model_dump_json()
+
+
+def test_tooldb_bad_dates_become_null():
+    record = tooldb.to_search_record({**NDE_TOOL, "datePublished": "not a date", "dateModified": None})
+    assert record.created_at is None and record.date_published is None and record.updated_at is None
+
+
 def test_tooldb_citations_become_publications():
     record = tooldb.to_search_record(
         {"_id": "x", "name": "X", "citation": [{"doi": "10.1/abc", "name": "Paper"}, {"abstract": "no ids"}]}
