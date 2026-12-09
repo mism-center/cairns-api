@@ -28,11 +28,20 @@ from pathlib import Path
 from urllib.parse import quote
 
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util import Retry
 
 # Base URL is env-overridable: the public site sits behind a CloudFront WAF that
 # 403s some cloud egress IPs (e.g. AKS), so a mirror/proxy can be pointed at here.
 BIOMODELS_BASE = (os.environ.get("BIOMODELS_BASE") or "https://www.ebi.ac.uk/biomodels").rstrip("/")
 HEADERS = {"Accept": "application/json", "User-Agent": "CAIRNS-API/1.0"}
+
+# BioModels answers slowly and intermittently; without retries one timeout aborts a full fetch.
+_RETRY = Retry(total=5, backoff_factor=2, status_forcelist=(429, 500, 502, 503, 504))
+SESSION = requests.Session()
+SESSION.headers.update(HEADERS)
+SESSION.mount("https://", HTTPAdapter(max_retries=_RETRY))
+SESSION.mount("http://", HTTPAdapter(max_retries=_RETRY))
 
 
 def _clean_html(text: str) -> str:
@@ -54,7 +63,7 @@ def search_model_ids(query: str, limit: int) -> list[str]:
             f"{BIOMODELS_BASE}/search?query={quote(query)}"
             f"&numResults={page}&offset={offset}&format=json"
         )
-        resp = requests.get(url, headers=HEADERS, timeout=30, allow_redirects=True)
+        resp = SESSION.get(url, timeout=60)
         resp.raise_for_status()
         data = resp.json()
         models = data.get("models", []) if isinstance(data, dict) else []
@@ -74,7 +83,7 @@ def fetch_model(model_id: str) -> dict | None:
     """Fetch one model's metadata JSON."""
     url = f"{BIOMODELS_BASE}/{quote(model_id)}?format=json"
     try:
-        resp = requests.get(url, headers=HEADERS, timeout=30, allow_redirects=True)
+        resp = SESSION.get(url, timeout=60)
         resp.raise_for_status()
         return resp.json()
     except Exception as exc:  # noqa: BLE001
