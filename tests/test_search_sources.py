@@ -31,6 +31,24 @@ id: GO:0016301
 name: kinase activity
 namespace: molecular_function
 
+[Term]
+id: GO:0044237
+name: obsolete cellular metabolic process
+namespace: biological_process
+is_obsolete: true
+replaced_by: GO:0008152
+
+[Term]
+id: GO:0008152
+name: metabolic process
+namespace: biological_process
+
+[Term]
+id: GO:0019933
+name: obsolete cAMP-mediated signaling
+namespace: biological_process
+is_obsolete: true
+
 [Typedef]
 id: part_of
 name: part of
@@ -46,10 +64,15 @@ def go(tmp_path_factory) -> GeneOntology:
 
 
 def test_gene_ontology_reads_terms_and_merged_ids(go):
-    assert len(go) == 3
+    assert len(go) == 6
     assert go.resolve("go:0005634").namespace == "cellular_component"
     assert go.resolve("go:0099999").curie == "go:0019226"
     assert go.resolve("go:0000000") is None
+
+
+def test_obsolete_go_terms_follow_their_replacement_or_lose_the_prefix(go):
+    assert (go.resolve("go:0044237").curie, go.resolve("go:0044237").label) == ("go:0008152", "metabolic process")
+    assert (go.resolve("go:0019933").curie, go.resolve("go:0019933").label) == ("go:0019933", "cAMP-mediated signaling")
 
 
 @pytest.mark.parametrize(

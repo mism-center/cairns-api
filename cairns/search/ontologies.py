@@ -20,9 +20,10 @@ def _curie(go_id: str) -> str:
 
 
 class GeneOntology:
-    def __init__(self, terms: dict[str, GoTerm], alt_ids: dict[str, str]):
+    def __init__(self, terms: dict[str, GoTerm], alt_ids: dict[str, str], replaced_by: dict[str, str]):
         self._terms = terms
         self._alt_ids = alt_ids
+        self._replaced_by = replaced_by
 
     def __len__(self) -> int:
         return len(self._terms)
@@ -31,11 +32,17 @@ class GeneOntology:
     def from_obo(cls, path: str | Path) -> "GeneOntology":
         terms: dict[str, GoTerm] = {}
         alt_ids: dict[str, str] = {}
+        replaced_by: dict[str, str] = {}
 
         def flush(stanza: Optional[dict]) -> None:
             if stanza and {"id", "name", "namespace"} <= stanza.keys():
                 curie = _curie(stanza["id"])
-                terms[curie] = GoTerm(curie, stanza["namespace"], stanza["name"])
+                label = stanza["name"]
+                if stanza.get("is_obsolete") == "true":
+                    label = label.removeprefix("obsolete ")
+                    if stanza.get("replaced_by"):
+                        replaced_by[curie] = _curie(stanza["replaced_by"])
+                terms[curie] = GoTerm(curie, stanza["namespace"], label)
                 for alt in stanza.get("alt_ids", []):
                     alt_ids[_curie(alt)] = curie
 
@@ -52,14 +59,22 @@ class GeneOntology:
                 key, value = line.split(": ", 1)
                 if key == "alt_id":
                     stanza.setdefault("alt_ids", []).append(value)
-                elif key in ("id", "name", "namespace"):
+                elif key in ("id", "name", "namespace", "is_obsolete", "replaced_by"):
                     stanza.setdefault(key, value.strip())
         flush(stanza)
         if not terms:
             raise ValueError(f"no GO terms found in {path}")
-        return cls(terms, alt_ids)
+        return cls(terms, alt_ids, replaced_by)
 
     def resolve(self, curie: str) -> Optional[GoTerm]:
-        """The term for a go: CURIE, following merged (alt_id) ids to the current term."""
-        key = curie.lower()
-        return self._terms.get(self._alt_ids.get(key, key))
+        """The current term for a go: CURIE, following merged ids (alt_id) and obsolete terms' replaced_by.
+
+        An obsolete term with no replacement resolves to itself, labelled without GO's "obsolete " prefix.
+        """
+        key = self._alt_ids.get(curie.lower(), curie.lower())
+        for _ in range(5):
+            successor = self._replaced_by.get(key)
+            if successor is None:
+                break
+            key = self._alt_ids.get(successor, successor)
+        return self._terms.get(key)
