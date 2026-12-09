@@ -177,24 +177,70 @@ def _order_by(req: SearchRequest, has_match: bool) -> str:
     direction = order.upper()
     if field == "_score":
         return f"score {direction}, r.id"
-    collate = " COLLATE NOCASE" if field == "name" else ""
-    return f"r.{field} IS NULL, r.{field}{collate} {direction}, r.id"
+    if field == "name":
+        return f"r.name COLLATE NOCASE {direction}, r.id {direction}"
+    # The tie-break follows the sort direction so the (column, id) index can serve the ordering.
+    return f"r.{field} {direction} NULLS LAST, r.id {direction}"
 
 
-def _results(conn: sqlite3.Connection, req: SearchRequest, match: Optional[str]) -> list[SearchResult]:
-    where, params = _where(req, None)
+class _MatchedSets:
+    """Temp tables of matching record pks, built once per request and shared by total, results and facets.
+
+    None stands for "every record" (no query, no filters).
+    """
+
+    def __init__(self, conn: sqlite3.Connection, req: SearchRequest, match: Optional[str]):
+        self._conn, self._req, self._match = conn, req, match
+        self._tables: dict[Optional[str], Optional[str]] = {}
+
+    def table(self, exclude: Optional[str] = None) -> Optional[str]:
+        """Pks matching the query and every filter except `exclude`'s; the full set also carries bm25 scores."""
+        filtered = self._req.filters.get(exclude) if exclude else None
+        if not (isinstance(filtered, list) and filtered):
+            exclude = None
+        if exclude not in self._tables:
+            self._tables[exclude] = self._build(exclude)
+        return self._tables[exclude]
+
+    def _build(self, exclude: Optional[str]) -> Optional[str]:
+        if not self._match:
+            where, params = _where(self._req, None, exclude)
+            if where == "1":
+                return None
+            select = f"SELECT r.pk, NULL FROM records r WHERE {where}"
+        elif exclude is None:
+            where, params = _where(self._req, None)
+            weights = ", ".join(str(_BM25_WEIGHTS[c]) for c in FTS_COLUMNS)
+            select = (
+                f"SELECT r.pk, -bm25(records_fts, {weights}) FROM records_fts "
+                f"JOIN records r ON r.pk = records_fts.rowid WHERE records_fts MATCH ? AND {where}"
+            )
+            params = [self._match, *params]
+        else:
+            where, params = _where(self._req, self._match, exclude)
+            select = f"SELECT r.pk, NULL FROM records r WHERE {where}"
+        name = f"search_matched_{len(self._tables)}"
+        self._conn.execute(f"CREATE TEMP TABLE {name} (pk INTEGER PRIMARY KEY, score REAL)")
+        self._conn.execute(f"INSERT INTO {name} (pk, score) {select}", params)
+        return name
+
+    def drop(self) -> None:
+        for name in self._tables.values():
+            if name:
+                self._conn.execute(f"DROP TABLE IF EXISTS temp.{name}")
+
+
+def _results(
+    conn: sqlite3.Connection, req: SearchRequest, match: Optional[str], matched: Optional[str]
+) -> list[SearchResult]:
     if match:
-        weights = ", ".join(str(_BM25_WEIGHTS[c]) for c in FTS_COLUMNS)
-        sql = (
-            f"SELECT r.record_json, -bm25(records_fts, {weights}) AS score "
-            f"FROM records_fts JOIN records r ON r.pk = records_fts.rowid "
-            f"WHERE records_fts MATCH ? AND {where}"
-        )
-        params = [match, *params]
+        sql = f"SELECT r.record_json, m.score AS score FROM {matched} m JOIN records r ON r.pk = m.pk"
+    elif matched:
+        sql = f"SELECT r.record_json, NULL AS score FROM records r WHERE r.pk IN (SELECT pk FROM {matched})"
     else:
-        sql = f"SELECT r.record_json, NULL AS score FROM records r WHERE {where}"
+        sql = "SELECT r.record_json, NULL AS score FROM records r"
     sql += f" ORDER BY {_order_by(req, bool(match))} LIMIT ? OFFSET ?"
-    rows = conn.execute(sql, [*params, req.limit, req.offset]).fetchall()
+    rows = conn.execute(sql, [req.limit, req.offset]).fetchall()
     return [
         SearchResult(
             record=SearchRecord.model_validate_json(row["record_json"]),
@@ -204,13 +250,12 @@ def _results(conn: sqlite3.Connection, req: SearchRequest, match: Optional[str])
     ]
 
 
-def _facet(conn: sqlite3.Connection, req: SearchRequest, match: Optional[str], field: str, size: int) -> Agg:
-    where, params = _where(req, match, exclude=field)
-    base = "FROM record_values v JOIN records r ON r.pk = v.record_pk WHERE v.field = ?"
+def _facet(conn: sqlite3.Connection, req: SearchRequest, field: str, size: int, matched: Optional[str]) -> Agg:
+    within = f" AND record_pk IN (SELECT pk FROM {matched})" if matched else ""
     rows = conn.execute(
-        f"SELECT v.key, MIN(v.label) AS label, COUNT(*) AS n {base} AND {where} "
-        f"GROUP BY v.key ORDER BY n DESC, label COLLATE NOCASE, v.key LIMIT ?",
-        [field, *params, size + 1],
+        f"SELECT key, MIN(label) AS label, COUNT(*) AS n FROM record_values WHERE field = ?{within} "
+        f"GROUP BY key ORDER BY n DESC, label COLLATE NOCASE, key LIMIT ?",
+        [field, size + 1],
     ).fetchall()
     truncated = len(rows) > size
     buckets = [(row["key"], row["label"], row["n"]) for row in rows[:size]]
@@ -224,9 +269,9 @@ def _facet(conn: sqlite3.Connection, req: SearchRequest, match: Optional[str], f
             found = {
                 row["key"]: (row["label"], row["n"])
                 for row in conn.execute(
-                    f"SELECT v.key, MIN(v.label) AS label, COUNT(*) AS n {base} AND v.key IN ({marks}) "
-                    f"AND {where} GROUP BY v.key",
-                    [field, *missing, *params],
+                    f"SELECT key, MIN(label) AS label, COUNT(*) AS n FROM record_values "
+                    f"WHERE field = ? AND key IN ({marks}){within} GROUP BY key",
+                    [field, *missing],
                 )
             }
             for key in missing:
@@ -247,13 +292,17 @@ def _facet(conn: sqlite3.Connection, req: SearchRequest, match: Optional[str], f
 
 def run_search(conn: sqlite3.Connection, req: SearchRequest) -> SearchResponse:
     match = fts_match(req.query)
-    where, params = _where(req, match)
-    total = conn.execute(f"SELECT COUNT(*) FROM records r WHERE {where}", params).fetchone()[0]
-    return SearchResponse(
-        total=total,
-        results=_results(conn, req, match),
-        aggs={
-            field: _facet(conn, req, match, field, spec.size or AGG_DEFAULT_SIZE)
-            for field, spec in req.aggs.items()
-        },
-    )
+    sets = _MatchedSets(conn, req, match)
+    try:
+        matched = sets.table()
+        total_sql = f"SELECT COUNT(*) FROM {matched}" if matched else "SELECT COUNT(*) FROM records"
+        return SearchResponse(
+            total=conn.execute(total_sql).fetchone()[0],
+            results=_results(conn, req, match, matched),
+            aggs={
+                field: _facet(conn, req, field, spec.size or AGG_DEFAULT_SIZE, sets.table(exclude=field))
+                for field, spec in req.aggs.items()
+            },
+        )
+    finally:
+        sets.drop()

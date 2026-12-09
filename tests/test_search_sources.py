@@ -7,9 +7,49 @@ from pathlib import Path
 import pytest
 
 from search.curies import curie_from_iri, term_field
+from search.ontologies import GeneOntology
 from search.sources import biomodels, mdsc, tooldb
 
 REPO = Path(__file__).resolve().parents[1]
+
+GO_OBO = """format-version: 1.2
+ontology: go
+
+[Term]
+id: GO:0019226
+name: transmission of nerve impulse
+namespace: biological_process
+alt_id: GO:0099999
+
+[Term]
+id: GO:0005634
+name: nucleus
+namespace: cellular_component
+
+[Term]
+id: GO:0016301
+name: kinase activity
+namespace: molecular_function
+
+[Typedef]
+id: part_of
+name: part of
+namespace: external
+"""
+
+
+@pytest.fixture(scope="module")
+def go(tmp_path_factory) -> GeneOntology:
+    path = tmp_path_factory.mktemp("go") / "go-basic.obo"
+    path.write_text(GO_OBO, encoding="utf-8")
+    return GeneOntology.from_obo(path)
+
+
+def test_gene_ontology_reads_terms_and_merged_ids(go):
+    assert len(go) == 3
+    assert go.resolve("go:0005634").namespace == "cellular_component"
+    assert go.resolve("go:0099999").curie == "go:0019226"
+    assert go.resolve("go:0000000") is None
 
 
 @pytest.mark.parametrize(
@@ -80,8 +120,8 @@ BIOMD1 = {
 }
 
 
-def test_biomodels_record_identity_and_text():
-    record = biomodels.to_search_record(BIOMD1)
+def test_biomodels_record_identity_and_text(go):
+    record = biomodels.to_search_record(BIOMD1, go)
     assert record.id == "biomodels:MODEL6613849442"
     assert record.alternate_ids == ["biomodels:BIOMD0000000001"]
     assert record.catalogs == ["biomodels"]
@@ -93,16 +133,27 @@ def test_biomodels_record_identity_and_text():
     assert record.version == "4"
 
 
-def test_biomodels_annotations_become_terms_by_prefix():
-    record = biomodels.to_search_record(BIOMD1)
+def test_biomodels_annotations_become_terms_by_prefix(go):
+    record = biomodels.to_search_record(BIOMD1, go)
     assert [(t.label, t.curie) for t in record.organisms] == [("Tetronarce californica", "ncbitaxon:7787")]
     assert [(t.label, t.curie) for t in record.biological_processes] == [("transmission of nerve impulse", "go:0019226")]
     assert [(t.label, t.curie) for t in record.model_class] == [("ordinary differential equation model", "mamo:0000046")]
     assert record.topics == record.molecular_entities == record.formalism == []
 
 
-def test_biomodels_people_publications_and_dates():
-    record = biomodels.to_search_record(BIOMD1)
+def test_biomodels_keeps_only_biological_process_go_terms_under_go_labels(go):
+    annotations = [
+        {"uri": "http://identifiers.org/go/GO:0005634", "name": "nucleus"},
+        {"uri": "http://identifiers.org/go/GO:0016301", "name": "kinase activity"},
+        {"uri": "http://identifiers.org/go/GO:0099999", "name": "Nerve Impulse (old id)"},
+        {"uri": "http://identifiers.org/go/GO:0000000", "name": "not in GO"},
+    ]
+    record = biomodels.to_search_record({**BIOMD1, "modelLevelAnnotations": annotations}, go)
+    assert [(t.label, t.curie) for t in record.biological_processes] == [("transmission of nerve impulse", "go:0019226")]
+
+
+def test_biomodels_people_publications_and_dates(go):
+    record = biomodels.to_search_record(BIOMD1, go)
     assert [(a.name, a.orcid, a.affiliation, a.role) for a in record.authors] == [
         ("Mo Délleur", "0000-0000-0000-0001", "Example Institute", "modeller")
     ]
@@ -110,17 +161,33 @@ def test_biomodels_people_publications_and_dates():
     assert (pub.pmid, pub.doi, pub.url) == ("8983160", None, "http://identifiers.org/pubmed/8983160")
     assert record.created_at == datetime.fromtimestamp(1126617530, tz=timezone.utc)
     assert record.updated_at == datetime.fromtimestamp(1724264661, tz=timezone.utc)
-    assert record.date_published == date(2024, 9, 2)
+    assert record.date_published == date(2005, 9, 13)
 
 
-def test_biomodels_non_curated_model_has_no_alternate_id():
+UNRELEASED = {
+    "submissionId": "MODEL2602050001",
+    "name": "MODEL2602050001",
+    "description": "A model with this identifier has been submitted to BioModels, but has not yet been published.",
+    "format": {"name": "SBML"},
+}
+
+
+def test_biomodels_unreleased_stub_is_rejected(go):
+    assert biomodels.is_released(BIOMD1)
+    assert not biomodels.is_released(UNRELEASED)
+    with pytest.raises(ValueError):
+        biomodels.to_search_record(UNRELEASED, go)
+
+
+def test_biomodels_non_curated_model_has_no_alternate_id(go):
     model = {
         "submissionId": "MODEL2204280001",
         "publicationId": None,
+        "curationStatus": "NON_CURATED",
         "name": "Human1",
         "publication": {"type": "DOI", "accession": "10.1126/scisignal.aaz1482", "title": "An atlas of human metabolism."},
     }
-    record = biomodels.to_search_record(model)
+    record = biomodels.to_search_record(model, go)
     assert record.alternate_ids == []
     assert record.url == "https://www.ebi.ac.uk/biomodels/MODEL2204280001"
     assert record.publications[0].doi == "10.1126/scisignal.aaz1482"

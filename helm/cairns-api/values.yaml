@@ -109,8 +109,12 @@ indexBuild:
   enabled: false
   tooldbJsonPath: /data/tooldb.json   # place the catalog on the PVC first
   toolDbLimit: "0"                    # 0 = all
-  biomodelsLimit: "200"
+  biomodelsLimit: "200"               # 0 = all
   biomodelsQuery: "*"
+  # BioModels API base; empty = https://www.ebi.ac.uk/biomodels.
+  biomodelsBaseUrl: ""
+  # "true" = only write keyword-search records; skip the embedding and KG rebuild.
+  searchOnly: "false"
   fetchBiomodels: "true"
   fetchMism: "false"
   mismBaseUrl: "https://mism-dev.renci.org/api/v1"

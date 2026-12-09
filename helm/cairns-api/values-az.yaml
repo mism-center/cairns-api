@@ -104,7 +104,8 @@ indexBuild:
   biomodelsLimit: "200"
   biomodelsQuery: "*"
   # BioModels (biomodels.org) sits behind a CloudFront WAF that 403s the AKS
-  # egress IP, so fetch off-cluster and stage /data/biomodels.json on the PVC.
+  # egress IP, so AKS fetches through the proxy on sterling.
+  biomodelsBaseUrl: "https://mism-discovery.apps.renci.org/biomodels-proxy"
   fetchBiomodels: "false"
   fetchMism: "true"
   mismBaseUrl: "https://mism-dev.renci.org/api/v1"

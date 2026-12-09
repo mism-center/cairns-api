@@ -110,8 +110,8 @@ def test_no_query_browses_everything_newest_first_nulls_last(store, query):
         "mdsc:5fcc2140",
         "mdsc:runner",
         "biomodels:MODEL6613849442",
-        "biomodels:MODEL2",
         "tooldb:biotools_chopchop",
+        "biomodels:MODEL2",
     ]
     assert all(r.score is None for r in resp.results)
 

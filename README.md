@@ -120,6 +120,17 @@ with filters, facet counts, sorting and paging. Backed by a SQLite FTS5 index at
 `GET /health` reports each catalog's sync status under `checks.search_sync` (informational;
 it doesn't affect readiness). Ontology terms carry Bioregistry-normalized CURIEs
 (e.g. `ncbitaxon:9606`, `go:0019226`, `edam.topic:0622`) where the source gives an IRI.
+BioModels GO annotations keep only biological-process terms, looked up in the Gene Ontology
+(`go-basic.obo`, downloaded to the data dir by the build and refreshed when 30 days old).
+
+To refresh only the BioModels/ToolDB search records (no re-embedding, no KG rebuild):
+```bash
+SEARCH_ONLY=true docker compose run --rm api bash scripts/build_indexes.sh
+# Helm: --set indexBuild.enabled=true --set indexBuild.searchOnly=true
+```
+All of BioModels: `BIOMODELS_LIMIT=0 FETCH_BIOMODELS=true` (Helm: `indexBuild.biomodelsLimit=0`,
+`indexBuild.fetchBiomodels=true`). On AKS, BioModels is reached through the sterling proxy
+(`indexBuild.biomodelsBaseUrl` in `values-az.yaml`).
 
 Without the API running (local dev), `db_builder/ingest_search_records.py --catalog <name>
 --input <records.json>` loads one catalog's records into the index directly.
@@ -353,6 +364,8 @@ helm upgrade cairns ./helm/cairns-api -n model-discovery --set indexBuild.enable
 | `llm.openai.existingSecret` | `""` | Secret holding `OPENAI_API_KEY` (preferred over inline) |
 | `persistence.*` | `10Gi`, RWO | PVC for the KG sqlite + build artifacts |
 | `indexBuild.enabled` | `false` | run the one-off ToolDB+BioModels index build Job |
+| `indexBuild.searchOnly` | `"false"` | only write keyword-search records; skip embedding + KG |
+| `indexBuild.biomodelsBaseUrl` | `""` | BioModels API base (a proxy); empty = EBI |
 | `search.syncIntervalSeconds` | `60` | keyword-search sync interval |
 | `search.mdsc.apiUrl` / `search.mdsc.publicUrl` | mism-dev API / `""` | MDSC poll source / landing-page host |
 

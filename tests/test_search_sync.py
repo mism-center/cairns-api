@@ -162,10 +162,37 @@ def test_interval_must_be_positive(store):
         CatalogSync(store, catalog_sources(None, []), 0)
 
 
-def test_build_writes_per_catalog_files_the_sync_can_load(tmp_path):
+GO_OBO = "[Term]\nid: GO:0019226\nname: transmission of nerve impulse\nnamespace: biological_process\n"
+
+
+@pytest.fixture
+def go_obo(tmp_path) -> Path:
+    path = tmp_path / "go-basic.obo"
+    path.write_text(GO_OBO, encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def no_downloads(monkeypatch):
+    def refuse(url, path):
+        raise AssertionError(f"unexpected download of {url}")
+
+    monkeypatch.setattr(build_search_records, "_download", refuse)
+
+
+def test_build_writes_per_catalog_files_the_sync_can_load(tmp_path, go_obo, no_downloads):
     fetched = [
-        {"_id": "biomodels_biomd0000000001", "raw_metadata": {"submissionId": "MODEL6613849442", "name": "EPSP"}},
-        {"_id": "broken", "raw_metadata": {"name": "no submissionId"}},
+        {
+            "_id": "biomodels_biomd0000000001",
+            "raw_metadata": {
+                "submissionId": "MODEL6613849442",
+                "curationStatus": "CURATED",
+                "name": "EPSP",
+                "modelLevelAnnotations": [{"uri": "http://identifiers.org/go/GO:0019226", "name": "x"}],
+            },
+        },
+        {"_id": "unreleased", "raw_metadata": {"submissionId": "MODEL2602050001", "name": "MODEL2602050001"}},
+        {"_id": "broken", "raw_metadata": {"curationStatus": "CURATED", "name": "no submissionId"}},
     ]
     (tmp_path / "biomodels.json").write_text(json.dumps(fetched), encoding="utf-8")
     out = tmp_path / "search_records"
@@ -173,6 +200,7 @@ def test_build_writes_per_catalog_files_the_sync_can_load(tmp_path):
     build_search_records.main(
         [
             "--biomodels", str(tmp_path / "biomodels.json"),
+            "--go-obo", str(go_obo),
             "--tooldb", str(REPO / "examples" / "tooldb_demo.json"),
             "--tooldb-limit", "3",
             "--output-dir", str(out),
@@ -180,13 +208,49 @@ def test_build_writes_per_catalog_files_the_sync_can_load(tmp_path):
     )
 
     assert sorted(p.name for p in out.iterdir()) == ["biomodels.json", "tooldb.json"]
-    assert [r.id for r in FileSource(out / "biomodels.json").load()] == ["biomodels:MODEL6613849442"]
+    [record] = FileSource(out / "biomodels.json").load()
+    assert record.id == "biomodels:MODEL6613849442"
+    assert [t.label for t in record.biological_processes] == ["transmission of nerve impulse"]
     assert len(FileSource(out / "tooldb.json").load()) == 3
 
 
-def test_build_leaves_existing_file_when_source_is_missing(tmp_path):
+def test_build_requires_go_for_biomodels(tmp_path):
+    with pytest.raises(SystemExit):
+        build_search_records.main(["--biomodels", "x.json", "--output-dir", str(tmp_path)])
+
+
+def test_build_leaves_existing_file_when_source_is_missing(tmp_path, go_obo, no_downloads):
     out = tmp_path / "search_records"
     out.mkdir()
     (out / "biomodels.json").write_text("[]", encoding="utf-8")
-    build_search_records.main(["--biomodels", str(tmp_path / "absent.json"), "--output-dir", str(out)])
+    build_search_records.main(
+        ["--biomodels", str(tmp_path / "absent.json"), "--go-obo", str(go_obo), "--output-dir", str(out)]
+    )
     assert (out / "biomodels.json").read_text(encoding="utf-8") == "[]"
+
+
+def test_stale_go_is_refreshed(tmp_path, go_obo, monkeypatch):
+    os.utime(go_obo, (0, 0))
+    downloaded = []
+
+    def fake_download(url, path):
+        downloaded.append(url)
+        path.write_text(GO_OBO.replace("transmission", "refreshed transmission"), encoding="utf-8")
+
+    monkeypatch.setattr(build_search_records, "_download", fake_download)
+    go = build_search_records.load_gene_ontology(go_obo, "https://go.example/go-basic.obo", max_age_days=30)
+    assert downloaded == ["https://go.example/go-basic.obo"]
+    assert go.resolve("go:0019226").label == "refreshed transmission of nerve impulse"
+
+
+def test_failed_go_refresh_falls_back_to_the_cached_file(tmp_path, go_obo, monkeypatch):
+    os.utime(go_obo, (0, 0))
+
+    def failing_download(url, path):
+        raise ConnectionError("offline")
+
+    monkeypatch.setattr(build_search_records, "_download", failing_download)
+    go = build_search_records.load_gene_ontology(go_obo, "https://go.example/go-basic.obo", max_age_days=30)
+    assert go.resolve("go:0019226") is not None
+    with pytest.raises(ConnectionError):
+        build_search_records.load_gene_ontology(tmp_path / "missing.obo", "https://go.example/x", 30)

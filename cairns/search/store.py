@@ -41,6 +41,9 @@ CREATE TABLE IF NOT EXISTS records (
     created_at TEXT,
     updated_at TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_records_name ON records(name COLLATE NOCASE, id);
+CREATE INDEX IF NOT EXISTS idx_records_created_at ON records(created_at, id);
+CREATE INDEX IF NOT EXISTS idx_records_updated_at ON records(updated_at, id);
 
 CREATE TABLE IF NOT EXISTS record_values (
     field TEXT NOT NULL,
@@ -91,6 +94,7 @@ class SearchStore:
         conn = sqlite3.connect(str(self.path), isolation_level=None)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout = 5000")
+        conn.execute("PRAGMA temp_store = MEMORY")
         if not self._schema_ready:
             conn.execute("PRAGMA journal_mode = WAL")
             conn.executescript(_SCHEMA)

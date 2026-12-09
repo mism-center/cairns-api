@@ -66,6 +66,10 @@ spec:
               value: {{ .Values.indexBuild.mismLimit | quote }}
             - name: FORCE_REBUILD_SOURCES
               value: {{ .Values.indexBuild.forceRebuildSources | quote }}
+            - name: BIOMODELS_BASE
+              value: {{ .Values.indexBuild.biomodelsBaseUrl | quote }}
+            - name: SEARCH_ONLY
+              value: {{ .Values.indexBuild.searchOnly | quote }}
             # Keep every artifact on the PVC, not in the ephemeral image layer.
             - name: DATA_DIR
               value: {{ trimSuffix "/" .Values.persistence.mountPath | quote }}

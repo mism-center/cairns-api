@@ -7,10 +7,16 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from search.curies import curie_from_iri, term_field
+from search.ontologies import BIOLOGICAL_PROCESS, GeneOntology
 from search.records import Author, Publication, SearchRecord
 from search.sources.common import TermCollector, blank_to_none
 
 LANDING_URL = "https://www.ebi.ac.uk/biomodels/{}"
+
+
+def is_released(model: dict) -> bool:
+    """False for ids BioModels has assigned but not published; those come back as a stub without curationStatus."""
+    return bool(model.get("curationStatus"))
 
 
 def _plain_text(markup: Any) -> Optional[str]:
@@ -51,7 +57,10 @@ def _authors(model: dict) -> list[Author]:
     ]
 
 
-def to_search_record(model: dict) -> SearchRecord:
+def to_search_record(model: dict, go: GeneOntology) -> SearchRecord:
+    """`go` keeps only biological-process GO terms, under GO's preferred label and current id."""
+    if not is_released(model):
+        raise ValueError(f"BioModels {model.get('submissionId')} is not released")
     submission_id = model["submissionId"]
     publication_id = blank_to_none(model.get("publicationId"))
 
@@ -61,14 +70,22 @@ def to_search_record(model: dict) -> SearchRecord:
         (a.get("uri"), a.get("name")) for a in model.get("modelLevelAnnotations") or [] if isinstance(a, dict)
     ]:
         curie = curie_from_iri(iri)
-        if curie:
-            terms.add(term_field(curie), label, curie)
+        if not curie:
+            continue
+        if curie.startswith("go:"):
+            go_term = go.resolve(curie)
+            if go_term is None or go_term.namespace != BIOLOGICAL_PROCESS:
+                continue
+            curie, label = go_term.curie, go_term.label
+        terms.add(term_field(curie), label, curie)
 
     revisions = sorted(
         (r for r in (model.get("history") or {}).get("revisions") or [] if isinstance(r, dict)),
         key=lambda r: r.get("version") or 0,
     )
-    first_published = _from_epoch(model.get("firstPublished"))
+    # firstPublished holds placeholder dates (2024-09-02 on curated models, 2005-01-01 on some others),
+    # so the first revision's submission date stands in for it.
+    first_submitted = _from_epoch(revisions[0].get("submitted")) if revisions else None
     model_format = (model.get("format") or {}).get("name")
 
     return SearchRecord(
@@ -83,8 +100,8 @@ def to_search_record(model: dict) -> SearchRecord:
         authors=_authors(model),
         publications=_publications(model),
         languages=[model_format] if model_format else [],
-        date_published=first_published.date() if first_published else None,
-        created_at=_from_epoch(revisions[0].get("submitted")) if revisions else None,
+        date_published=first_submitted.date() if first_submitted else None,
+        created_at=first_submitted,
         updated_at=_from_epoch(revisions[-1].get("submitted")) if revisions else None,
         **terms.fields(),
     )

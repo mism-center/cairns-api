@@ -4,6 +4,7 @@
 #   1) fetch BioModels + MISM metadata     (network; skipped by default — see below)
 #   2) merge all sources                   → one static JSON array (source-tagged)
 #   3) search records (BioModels, ToolDB)  → data/search_records, loaded by the API
+#      (SEARCH_ONLY=true stops here, skipping the embedding and KG rebuild)
 #   4) prepare docs → embeddings → Qdrant  (QV index)
 #   5) build SQLite knowledge graph        (KG index)
 #
@@ -87,9 +88,14 @@ fi
 # 3) keyword search: per-catalog search records (MDSC is synced live by the API)
 echo "[3/5] writing search records → $SEARCH_RECORDS"
 "$PY" db_builder/build_search_records.py \
-  --biomodels "$DATA/biomodels.json" \
+  --biomodels "$DATA/biomodels.json" --go-obo "$DATA/go-basic.obo" \
   --tooldb "$TOOLDB_JSON_PATH" --tooldb-limit "$TOOLDB_LIMIT" \
   --output-dir "$SEARCH_RECORDS"
+
+if [[ "${SEARCH_ONLY:-false}" == "true" ]]; then
+  echo "[done] SEARCH_ONLY=true: search records written; QV and KG indexes left as they are"
+  exit 0
+fi
 
 # 4) QV: prepare → embed → load Qdrant
 echo "[4/5] building QV index (embeddings → Qdrant '$COLLECTION')"
