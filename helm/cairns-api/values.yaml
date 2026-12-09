@@ -111,7 +111,7 @@ indexBuild:
   toolDbLimit: "0"                    # 0 = all
   biomodelsLimit: "200"               # 0 = all
   biomodelsQuery: "*"
-  # BioModels API base; empty = https://www.ebi.ac.uk/biomodels.
+  # BioModels API base; empty = https://www.biomodels.org.
   biomodelsBaseUrl: ""
   # "true" = only write keyword-search records; skip the embedding and KG rebuild.
   searchOnly: "false"

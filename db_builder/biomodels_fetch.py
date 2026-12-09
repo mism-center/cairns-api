@@ -1,6 +1,6 @@
 """
-Fetch models from the EBI BioModels repository (https://www.biomodels.org /
-https://www.ebi.ac.uk/biomodels) and normalise each one into the SAME
+Fetch models from the EBI BioModels repository (https://www.biomodels.org)
+and normalise each one into the SAME
 schema.org "ComputationalTool" record shape used by the existing ToolDB catalog.
 
 Every record is tagged  source: "biomodels"  so the rest of the pipeline can
@@ -33,7 +33,7 @@ from urllib3.util import Retry
 
 # Base URL is env-overridable: the public site sits behind a CloudFront WAF that
 # 403s some cloud egress IPs (e.g. AKS), so a mirror/proxy can be pointed at here.
-BIOMODELS_BASE = (os.environ.get("BIOMODELS_BASE") or "https://www.ebi.ac.uk/biomodels").rstrip("/")
+BIOMODELS_BASE = (os.environ.get("BIOMODELS_BASE") or "https://www.biomodels.org").rstrip("/")
 HEADERS = {"Accept": "application/json", "User-Agent": "CAIRNS-API/1.0"}
 
 # BioModels answers slowly and intermittently; without retries one timeout aborts a full fetch.
@@ -121,7 +121,7 @@ def to_tool_record(model_id: str, model: dict) -> dict:
         if label:
             topics.append({"name": str(label)})
 
-    urls = [f"https://www.ebi.ac.uk/biomodels/{model_id}"]
+    urls = [f"https://www.biomodels.org/{model_id}"]
 
     return {
         "@type": "ComputationalTool",

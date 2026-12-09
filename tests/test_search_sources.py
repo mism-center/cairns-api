@@ -125,7 +125,7 @@ def test_biomodels_record_identity_and_text(go):
     assert record.id == "biomodels:MODEL6613849442"
     assert record.alternate_ids == ["biomodels:BIOMD0000000001"]
     assert record.catalogs == ["biomodels"]
-    assert record.url == "https://www.ebi.ac.uk/biomodels/BIOMD0000000001"
+    assert record.url == "https://www.biomodels.org/BIOMD0000000001"
     assert record.description == (
         "Model of a nicotinic Excitatory Post-Synaptic Potential in a Torpedo electric organ & more."
     )
@@ -189,7 +189,7 @@ def test_biomodels_non_curated_model_has_no_alternate_id(go):
     }
     record = biomodels.to_search_record(model, go)
     assert record.alternate_ids == []
-    assert record.url == "https://www.ebi.ac.uk/biomodels/MODEL2204280001"
+    assert record.url == "https://www.biomodels.org/MODEL2204280001"
     assert record.publications[0].doi == "10.1126/scisignal.aaz1482"
     assert record.created_at is None and record.version is None
 

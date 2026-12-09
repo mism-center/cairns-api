@@ -365,7 +365,7 @@ helm upgrade cairns ./helm/cairns-api -n model-discovery --set indexBuild.enable
 | `persistence.*` | `10Gi`, RWO | PVC for the KG sqlite + build artifacts |
 | `indexBuild.enabled` | `false` | run the one-off ToolDB+BioModels index build Job |
 | `indexBuild.searchOnly` | `"false"` | only write keyword-search records; skip embedding + KG |
-| `indexBuild.biomodelsBaseUrl` | `""` | BioModels API base (a proxy); empty = EBI |
+| `indexBuild.biomodelsBaseUrl` | `""` | BioModels API base (a proxy); empty = www.biomodels.org |
 | `search.syncIntervalSeconds` | `60` | keyword-search sync interval |
 | `search.mdsc.apiUrl` / `search.mdsc.publicUrl` | mism-dev API / `""` | MDSC poll source / landing-page host |
 

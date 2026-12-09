@@ -11,7 +11,7 @@ from search.ontologies import BIOLOGICAL_PROCESS, GeneOntology
 from search.records import Author, Publication, SearchRecord
 from search.sources.common import TermCollector, blank_to_none
 
-LANDING_URL = "https://www.ebi.ac.uk/biomodels/{}"
+LANDING_URL = "https://www.biomodels.org/{}"
 
 
 def is_released(model: dict) -> bool:
