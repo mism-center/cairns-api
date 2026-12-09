@@ -36,6 +36,11 @@ ingress:
     secretName: "mism-discovery.apps.renci.org-tls"
 
 # ── Vector store ─────────────────────────────────────────────────────────────
+search:
+  # The MDSC deployed alongside this release; search must return that gateway's own records.
+  mdsc:
+    apiUrl: "https://mism-discovery.apps.renci.org/api/v1"
+
 vectorStore:
   # Only used when qdrant.enabled=false. When the subchart is on, the URL is
   # derived from its Service and this is ignored.
