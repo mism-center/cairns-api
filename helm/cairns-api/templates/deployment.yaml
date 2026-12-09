@@ -58,7 +58,7 @@ spec:
             failureThreshold: {{ .Values.startupProbe.failureThreshold }}
             periodSeconds: {{ .Values.startupProbe.periodSeconds }}
           readinessProbe:
-            httpGet: {path: /health, port: http}   # 503 while Qdrant/LLM/KG are not ready
+            httpGet: {path: /health, port: http}   # 503 while Qdrant/LLM/KG or the first search sync are not ready
             periodSeconds: 15
             timeoutSeconds: 10
           livenessProbe:
@@ -69,6 +69,8 @@ spec:
           volumeMounts:
             - name: data
               mountPath: {{ .Values.persistence.mountPath }}
+            - name: search-index
+              mountPath: /search-index
       volumes:
         - name: data
           {{- if .Values.persistence.enabled }}
@@ -77,6 +79,11 @@ spec:
           {{- else }}
           emptyDir: {}
           {{- end }}
+        # The keyword index is rebuilt from the PVC's search records and MDSC on start, so it lives on
+        # node-local disk: SQLite on the network-backed PVC is several times slower per request.
+        - name: search-index
+          emptyDir:
+            sizeLimit: {{ .Values.search.indexSizeLimit }}
       {{- with .Values.nodeSelector }}
       nodeSelector: {{- toYaml . | nindent 8 }}
       {{- end }}

@@ -55,6 +55,8 @@ qdrant:
 search:
   # How often the API re-pulls MDSC and checks for new BioModels/ToolDB search-record files.
   syncIntervalSeconds: 60
+  # Node-local scratch for the keyword index, rebuilt on every pod start.
+  indexSizeLimit: 2Gi
   mdsc:
     # Empty disables the MDSC poll.
     apiUrl: "https://mism-dev.renci.org/api/v1"

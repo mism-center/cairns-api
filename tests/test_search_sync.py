@@ -138,6 +138,15 @@ def test_failing_source_keeps_its_previous_records(store):
     assert "ConnectionError: MDSC unreachable" in sync.describe()["mdsc"]
 
 
+def test_first_pass_is_done_after_every_source_was_tried_even_if_one_failed(store):
+    failing = LiveSource([])
+    failing.error = ConnectionError("MDSC unreachable")
+    sync = CatalogSync(store, catalog_sources(None, [failing]), interval_seconds=60)
+    assert not sync.first_pass_done.is_set()
+    sync.run_once()
+    assert sync.first_pass_done.is_set()
+
+
 def test_live_source_wins_over_a_file_for_the_same_catalog(store, tmp_path):
     write_records(tmp_path / "mdsc.json", [rec("mdsc:stale", "stale")], mtime_ns=1_000_000_000)
     sync = CatalogSync(store, catalog_sources(tmp_path, [LiveSource([rec("mdsc:a", "alpha")])]), 60)

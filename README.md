@@ -117,8 +117,10 @@ with filters, facet counts, sorting and paging. Backed by a SQLite FTS5 index at
   loaded. `build_indexes.sh` writes `biomodels.json` and `tooldb.json` there
   (`db_builder/build_search_records.py`).
 
-`GET /health` reports each catalog's sync status under `checks.search_sync` (informational;
-it doesn't affect readiness). Ontology terms carry Bioregistry-normalized CURIEs
+`GET /health` reports each catalog's sync status under `checks.search_sync`. It holds readiness
+only until the first sync pass has run; after that a failing catalog is informational. In the
+Helm chart the index file sits on node-local scratch (`emptyDir`, `search.indexSizeLimit`) and is
+rebuilt on every pod start, since SQLite on the network-backed PVC is several times slower. Ontology terms carry Bioregistry-normalized CURIEs
 (e.g. `ncbitaxon:9606`, `go:0019226`, `edam.topic:0622`) where the source gives an IRI.
 BioModels GO annotations keep only biological-process terms, looked up in the Gene Ontology
 (`go-basic.obo`, downloaded to the data dir by the build and refreshed when 30 days old).

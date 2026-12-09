@@ -68,6 +68,8 @@ class CatalogSync:
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self.status: dict[str, dict] = {}
+        # Set once every source has been tried, whatever the outcome.
+        self.first_pass_done = threading.Event()
 
     def run_once(self) -> None:
         try:
@@ -77,6 +79,7 @@ class CatalogSync:
             return
         for source in sources:
             self._sync(source)
+        self.first_pass_done.set()
 
     def _sync(self, source: Source) -> None:
         catalog = source.catalog

@@ -12,7 +12,7 @@ data:
   TOOLDB_QDRANT_COLLECTION: {{ .Values.vectorStore.collection | quote }}
   KG_BACKEND: "sqlite"
   KG_SQLITE_PATH: {{ printf "%s/tooldb_kg.sqlite" (trimSuffix "/" .Values.persistence.mountPath) | quote }}
-  SEARCH_SQLITE_PATH: {{ printf "%s/search.sqlite" (trimSuffix "/" .Values.persistence.mountPath) | quote }}
+  SEARCH_SQLITE_PATH: "/search-index/search.sqlite"
   SEARCH_RECORDS_DIR: {{ printf "%s/search_records" (trimSuffix "/" .Values.persistence.mountPath) | quote }}
   SEARCH_SYNC_INTERVAL_SECONDS: {{ .Values.search.syncIntervalSeconds | quote }}
   MDSC_API_URL: {{ .Values.search.mdsc.apiUrl | quote }}

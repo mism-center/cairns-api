@@ -200,8 +200,13 @@ def health(response: Response) -> dict[str, Any]:
     status["checks"]["kg_index"] = "ok" if kg_ok else "missing"
     status["ok"] &= kg_ok
 
-    # Informational only: a failing catalog sync leaves search serving its last good records.
-    status["checks"]["search_sync"] = search_sync.describe()
+    # The index starts empty on each pod, so readiness waits for the first sync pass. After that a failing
+    # catalog sync is informational only: search keeps serving that catalog's last good records.
+    if search_sync.first_pass_done.is_set():
+        status["checks"]["search_sync"] = search_sync.describe()
+    else:
+        status["checks"]["search_sync"] = "starting"
+        status["ok"] = False
 
     # Non-2xx when degraded -> readiness probe pulls the pod out of the Service.
     if not status["ok"]:
