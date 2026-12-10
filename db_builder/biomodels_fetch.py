@@ -23,6 +23,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 from pathlib import Path
 from urllib.parse import quote
@@ -42,6 +43,7 @@ SESSION = requests.Session()
 SESSION.headers.update(HEADERS)
 SESSION.mount("https://", HTTPAdapter(max_retries=_RETRY))
 SESSION.mount("http://", HTTPAdapter(max_retries=_RETRY))
+MAX_CONSECUTIVE_FAILURES = 10
 
 
 def _clean_html(text: str) -> str:
@@ -80,15 +82,16 @@ def search_model_ids(query: str, limit: int) -> list[str]:
 
 
 def fetch_model(model_id: str) -> dict | None:
-    """Fetch one model's metadata JSON."""
+    """Fetch one model's metadata JSON; None if BioModels has no such model (404).
+
+    Any other error is raised once the session's retries are exhausted.
+    """
     url = f"{BIOMODELS_BASE}/{quote(model_id)}?format=json"
-    try:
-        resp = SESSION.get(url, timeout=60)
-        resp.raise_for_status()
-        return resp.json()
-    except Exception as exc:  # noqa: BLE001
-        print(f"  ! skip {model_id}: {exc}", file=sys.stderr)
+    resp = SESSION.get(url, timeout=60)
+    if resp.status_code == 404:
         return None
+    resp.raise_for_status()
+    return resp.json()
 
 
 def to_tool_record(model_id: str, model: dict) -> dict:
@@ -145,23 +148,48 @@ def to_tool_record(model_id: str, model: dict) -> dict:
     }
 
 
-def main() -> None:
+def _write_atomic(path: Path, records: list[dict]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(records, stream, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description="Fetch BioModels → ToolDB-compatible JSON.")
     ap.add_argument("--output", default="data/biomodels.json")
     ap.add_argument("--query", default="*", help="BioModels search query (default: all)")
     ap.add_argument("--limit", type=int, default=200, help="Max models to fetch; 0 = all")
     ap.add_argument("--sleep", type=float, default=0.1, help="Delay between model fetches (be polite)")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     print(f"[biomodels] searching '{args.query}' (limit {args.limit})…")
     ids = search_model_ids(args.query, args.limit)
     print(f"[biomodels] {len(ids)} model ids found; fetching metadata…")
 
     records = []
-    unreleased = 0
+    unreleased = missing = 0
+    failures: list[str] = []
+    consecutive_failures = 0
     for i, mid in enumerate(ids, 1):
-        model = fetch_model(mid)
+        if i > 1:
+            time.sleep(args.sleep)
+        try:
+            model = fetch_model(mid)
+        except Exception as exc:  # noqa: BLE001
+            failures.append(f"{mid}: {exc}")
+            consecutive_failures += 1
+            if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
+                break
+            continue
+        consecutive_failures = 0
         if model is None:
+            missing += 1
             continue
         # Assigned-but-unpublished ids return a stub without curationStatus.
         if not model.get("curationStatus"):
@@ -170,12 +198,23 @@ def main() -> None:
         records.append(to_tool_record(mid, model))
         if i % 25 == 0:
             print(f"[biomodels] fetched {i}/{len(ids)}")
-        time.sleep(args.sleep)
 
     out = Path(args.output)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(records, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"[biomodels] wrote {len(records)} records → {out} (skipped {unreleased} unreleased)")
+    # Downstream this file replaces the whole BioModels catalog in the search
+    # index, so a partial fetch must leave the previous file in place.
+    if failures:
+        if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
+            print(f"[biomodels] BioModels looks unavailable: stopped after {consecutive_failures} failures "
+                  f"in a row ({len(failures)} failed in all); leaving {out} as is:", file=sys.stderr)
+        else:
+            print(f"[biomodels] {len(failures)} of {len(ids)} models failed to fetch; leaving {out} as is:",
+                  file=sys.stderr)
+        for failure in failures[:5]:
+            print(f"  ! {failure}", file=sys.stderr)
+        raise SystemExit(1)
+    _write_atomic(out, records)
+    print(f"[biomodels] wrote {len(records)} records → {out} "
+          f"(skipped {unreleased} unreleased, {missing} missing)")
 
 
 if __name__ == "__main__":

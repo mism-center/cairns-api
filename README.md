@@ -117,28 +117,40 @@ with filters, facet counts, sorting and paging. Backed by a SQLite FTS5 index at
   loaded. `build_indexes.sh` writes `biomodels.json` and `tooldb.json` there
   (`db_builder/build_search_records.py`).
 
-`GET /health` reports each catalog's sync status under `checks.search_sync`. It holds readiness
-only until the first sync pass has run; after that a failing catalog is informational. In the
+`GET /health` reports each catalog's sync status under `checks.search_sync`. `GET /ready`, the
+pod's readiness probe, returns 503 until the index has finished its first sync (a pass in which
+every source synced, or as soon as the index holds any records) and 200 after that. In the
 Helm chart the index file sits on node-local scratch (`emptyDir`, `search.indexSizeLimit`) and is
 rebuilt on every pod start, since SQLite on the network-backed PVC is several times slower. Ontology terms carry Bioregistry-normalized CURIEs
 (e.g. `ncbitaxon:9606`, `go:0019226`, `edam.topic:0622`) where the source gives an IRI.
 BioModels GO annotations keep only biological-process terms, looked up in the Gene Ontology
 (`go-basic.obo`, downloaded to the data dir by the build and refreshed when 30 days old).
 
-To refresh only the BioModels/ToolDB search records (no re-embedding, no KG rebuild):
+To refresh only the BioModels/ToolDB search records (no MISM fetch, no merge, no re-embedding,
+no KG rebuild):
 ```bash
-SEARCH_ONLY=true docker compose run --rm api bash scripts/build_indexes.sh
+docker compose run --rm -e SEARCH_ONLY=true api bash scripts/build_indexes.sh
 # Helm: --set indexBuild.enabled=true --set indexBuild.searchOnly=true
 ```
-All of BioModels: `BIOMODELS_LIMIT=0 FETCH_BIOMODELS=true` (Helm: `indexBuild.biomodelsLimit=0`,
-`indexBuild.fetchBiomodels=true`). On AKS, BioModels is reached through the sterling proxy
+Add `-e FETCH_BIOMODELS=true` and/or `-e FETCH_TOOLDB=true` to re-fetch those sources first.
+All of BioModels:
+```bash
+docker compose run --rm -e BIOMODELS_LIMIT=0 -e FETCH_BIOMODELS=true api bash scripts/build_indexes.sh
+# Helm: indexBuild.biomodelsLimit defaults to 0; set indexBuild.fetchBiomodels=true where it is off
+```
+On AKS, BioModels is reached through the sterling proxy
 (`indexBuild.biomodelsBaseUrl` in `values-az.yaml`).
 
 Without the API running (local dev), `db_builder/ingest_search_records.py --catalog <name>
 --input <records.json>` loads one catalog's records into the index directly.
 
 ### `GET /health`
-Readiness probe — checks Qdrant, the LLM backend, and the KG index.
+Reports Qdrant, the LLM backend, the KG index and the keyword-search sync; 503 when degraded.
+Informational only — it does not gate traffic.
+
+### `GET /ready`
+Readiness probe — 200 once the keyword-search index has finished its first sync, 503 before
+that. It does not wait for Qdrant or the KG index: `/recommend` fails until they exist.
 
 ### `GET /`
 Service metadata.
@@ -152,7 +164,7 @@ cairns_api/
 ├── app/
 │   └── main.py            FastAPI server. Loads the compiled agent graph once,
 │                          drives it via a background event loop, exposes
-│                          /recommend, /health, /. ← the API surface.
+│                          /recommend, /health, /ready, /. ← the API surface.
 │
 ├── cairns/                The agent core (importable package; PYTHONPATH root).
 │   │                      Copied from the working CAIRNS app, unchanged except
@@ -215,9 +227,9 @@ cairns_api/
 ├── tests/                    pytest suite (`pip install -r requirements-dev.txt && pytest`).
 │
 ├── scripts/
-│   └── build_indexes.sh       Orchestrates the whole build: fetch (skipped by
-│                              default, reuses the static combined catalog) →
-│                              merge → embed → Qdrant → build KG.
+│   └── build_indexes.sh       Orchestrates the whole build: fetch (opt-in) →
+│                              search records → merge (reuses the static combined
+│                              catalog by default) → embed → Qdrant → build KG.
 │
 ├── docker/Dockerfile         Image for the API (agent core + FastAPI).
 ├── docker-compose.yml        api + qdrant + ollama, one command.
@@ -256,15 +268,20 @@ Tune the mix in `.env`: `BIOMODELS_LIMIT`, `BIOMODELS_QUERY`, `MISM_LIMIT`,
 
 **The combined catalog is static by default.** `build_indexes.sh` writes one
 source-tagged snapshot to `data/tools_combined.json` and reuses it on every
-subsequent build — it does **not** re-fetch BioModels/MISM over the network
-each time. To refresh a source, opt in explicitly:
+subsequent build — it does **not** re-fetch any source over the network unless
+asked. `FETCH_BIOMODELS=true` / `FETCH_TOOLDB=true` re-fetch those sources on
+every run they are set, and the combined catalog is then re-merged.
+`FETCH_MISM=true` re-fetches MISM only when the catalog is re-merged: when it is
+missing, with `FORCE_REBUILD_SOURCES=true`, or after a BioModels/ToolDB fetch.
+`SEARCH_ONLY=true` stops once the search records are written (no MISM fetch,
+merge, embedding or KG rebuild).
 ```bash
 # re-merge from whatever's already in data/*.json (no network calls)
-FORCE_REBUILD_SOURCES=true docker compose run --rm api bash scripts/build_indexes.sh
+docker compose run --rm -e FORCE_REBUILD_SOURCES=true api bash scripts/build_indexes.sh
 
 # also re-fetch BioModels and/or MISM before merging
-FETCH_BIOMODELS=true FETCH_MISM=true FORCE_REBUILD_SOURCES=true \
-  docker compose run --rm api bash scripts/build_indexes.sh
+docker compose run --rm -e FETCH_BIOMODELS=true -e FETCH_MISM=true -e FORCE_REBUILD_SOURCES=true \
+  api bash scripts/build_indexes.sh
 ```
 
 ### What data ships with the repo vs. what you provide
@@ -344,8 +361,9 @@ Served at `https://models.example.org/cairns/` (docs at `/cairns/docs`).
 `root_path` strips it internally, so the OpenAPI schema and `/docs` emit correct
 absolute URLs. Adding a rewrite annotation breaks that — don't.
 
-**First run — build the index.** Readiness requires both the Qdrant collection
-and the KG sqlite, so pods stay `NotReady` (`/health` → 503) until the index exists:
+**First run — build the index.** Pods become Ready once the keyword-search index
+has finished its first sync (`/ready`), whether or not the Qdrant collection and
+KG sqlite exist yet; until they do, `/recommend` fails and `/health` returns 503:
 
 ```bash
 # 1) put the ToolDB catalog on the PVC (e.g. kubectl cp into a running pod) at /data/tooldb.json

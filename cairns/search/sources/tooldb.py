@@ -10,6 +10,7 @@ from search.records import Author, Publication, SearchRecord
 from search.sources.common import TermCollector, blank_to_none
 
 _ORCID = re.compile(r"(\d{4}-\d{4}-\d{4}-\d{3}[\dX])$")
+_VERSION_CHUNK = re.compile(r"\d+|\D+")
 
 
 def _as_list(value: Any) -> list:
@@ -52,6 +53,13 @@ def _authors(tool: dict) -> list[Author]:
     return authors
 
 
+def _version_key(version: str) -> tuple:
+    return tuple(
+        (0, int(chunk)) if chunk.isdecimal() else (1, chunk.lower())
+        for chunk in _VERSION_CHUNK.findall(version)
+    )
+
+
 def _timestamp(value: Any) -> Optional[datetime]:
     text = blank_to_none(value)
     if not text:
@@ -84,7 +92,7 @@ def to_search_record(tool: dict) -> SearchRecord:
         url=_text(tool.get("url")),
         name=_text(tool.get("name")) or tool_id,
         description=_text(tool.get("description")),
-        version=versions[-1] if versions else None,
+        version=max(versions, key=_version_key) if versions else None,
         license=_text(tool.get("license")),
         authors=_authors(tool),
         publications=_publications(tool),

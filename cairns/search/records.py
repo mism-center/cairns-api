@@ -31,9 +31,8 @@ class Publication(BaseModel):
 
 
 class MdscFields(BaseModel):
-    execution_type: Optional[str] = None
-    env_build_status: Optional[str] = None
-    image_review_status: Optional[str] = None
+    """Only the MDSC fields search filters or facets on; display and run-time data comes from the MDSC gateway."""
+
     runnable: Optional[bool] = None
 
 

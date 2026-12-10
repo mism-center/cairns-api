@@ -17,6 +17,11 @@ from search.records import TERM_FIELDS, SearchRecord, facet_values
 
 FTS_COLUMNS = ("name", "ids", "short_description", "description", "publications", "terms")
 
+# Bump when what the tables hold for a record changes; connect() drops an index of any other version.
+INDEX_VERSION = 1
+
+_TABLES = ("source_records", "catalog_state", "records", "record_values", "records_fts")
+
 _SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS source_records (
     id TEXT PRIMARY KEY,
@@ -68,15 +73,11 @@ def normalize_ts(value: datetime) -> str:
     return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")
 
 
-def _local_id(record_id: str) -> str:
-    return record_id.split(":", 1)[-1]
-
-
 def _fts_row(record: SearchRecord) -> tuple[str, ...]:
     term_labels = [t.label for field in TERM_FIELDS for t in getattr(record, field)]
     return (
         record.name,
-        " ".join(_local_id(i) for i in [record.id, *record.alternate_ids]),
+        " ".join([record.id, *record.alternate_ids]),
         record.short_description or "",
         record.description or "",
         " ".join(p.title for p in record.publications if p.title),
@@ -97,9 +98,27 @@ class SearchStore:
         conn.execute("PRAGMA temp_store = MEMORY")
         if not self._schema_ready:
             conn.execute("PRAGMA journal_mode = WAL")
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                if conn.execute("PRAGMA user_version").fetchone()[0] != INDEX_VERSION:
+                    # Derived data, rebuilt from the record files and MDSC, so dropping it is safe.
+                    for table in _TABLES:
+                        conn.execute(f"DROP TABLE IF EXISTS {table}")
+                    conn.execute(f"PRAGMA user_version = {INDEX_VERSION}")
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.close()
+                raise
             conn.executescript(_SCHEMA)
             self._schema_ready = True
         return conn
+
+    def has_records(self) -> bool:
+        conn = self.connect()
+        try:
+            return conn.execute("SELECT 1 FROM records LIMIT 1").fetchone() is not None
+        finally:
+            conn.close()
 
     def replace_catalog(
         self, catalog: str, records: Iterable[SearchRecord], signature: Optional[str] = None

@@ -96,7 +96,7 @@ indexBuild:
   enabled: false
   tooldbJsonPath: /data/tooldb.json   # place the catalog on the PVC first
   toolDbLimit: "0"                    # 0 = all
-  biomodelsLimit: "200"
+  biomodelsLimit: "0"
   biomodelsQuery: "*"
   # BioModels is reachable directly from this cluster; left off so a re-run
   # reuses the staged /data/biomodels.json (set true to refresh it).

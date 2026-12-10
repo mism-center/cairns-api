@@ -41,6 +41,14 @@ class DateRange(BaseModel):
             return date.fromisoformat(text)
         return datetime.fromisoformat(text.replace("Z", "+00:00"))
 
+    @model_validator(mode="after")
+    def _check_bounds(self) -> "DateRange":
+        try:
+            _range_clauses("created_at", self)
+        except OverflowError as exc:
+            raise ValueError(f"date out of range: {exc}") from exc
+        return self
+
 
 class AggSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -293,6 +301,10 @@ def _facet(conn: sqlite3.Connection, req: SearchRequest, field: str, size: int, 
 def run_search(conn: sqlite3.Connection, req: SearchRequest) -> SearchResponse:
     match = fts_match(req.query)
     sets = _MatchedSets(conn, req, match)
+    # One read transaction, so total, results and facets come from the same snapshot while a sync commits.
+    own_transaction = not conn.in_transaction
+    if own_transaction:
+        conn.execute("BEGIN")
     try:
         matched = sets.table()
         total_sql = f"SELECT COUNT(*) FROM {matched}" if matched else "SELECT COUNT(*) FROM records"
@@ -306,3 +318,5 @@ def run_search(conn: sqlite3.Connection, req: SearchRequest) -> SearchResponse:
         )
     finally:
         sets.drop()
+        if own_transaction and conn.in_transaction:
+            conn.execute("COMMIT")

@@ -1,21 +1,25 @@
 #!/usr/bin/env bash
-# Build the multi-source index (ToolDB + BioModels + MISM_models) → Qdrant + SQLite KG.
+# Build the multi-source index (ToolDB + BioModels + MISM_models) → search
+# records + Qdrant + SQLite KG.
 #
-#   1) fetch BioModels + MISM metadata     (network; skipped by default — see below)
-#   2) merge all sources                   → one static JSON array (source-tagged)
-#   3) search records (BioModels, ToolDB)  → data/search_records, loaded by the API
-#      (SEARCH_ONLY=true stops here, skipping the embedding and KG rebuild)
-#   4) prepare docs → embeddings → Qdrant  (QV index)
-#   5) build SQLite knowledge graph        (KG index)
+#   1) fetch BioModels / ToolDB            (network; only with FETCH_BIOMODELS / FETCH_TOOLDB=true)
+#   2) search records (BioModels, ToolDB)  → data/search_records, loaded by the API
+#      (SEARCH_ONLY=true stops here: no MISM fetch, merge, embedding or KG rebuild)
+#   3) fetch MISM + merge all sources      → one static JSON array (source-tagged)
+#   4) prepare docs → embeddings → Qdrant  (QV index, from the combined catalog)
+#   5) build SQLite knowledge graph        (KG index, from the combined catalog)
 #
-# Static by default: once data/tools_combined.json exists, this script reuses
-# it as-is and does NOT hit BioModels/MISM over the network again — it's a
-# pre-compiled snapshot, not fetched on the fly on every build. To refresh a
-# source (or all of them), opt in explicitly:
-#   FORCE_REBUILD_SOURCES=true bash scripts/build_indexes.sh   # re-merge from
-#                                                               # existing per-source files
-#   FETCH_BIOMODELS=true FORCE_REBUILD_SOURCES=true bash ...   # + re-fetch BioModels
-#   FETCH_MISM=true FORCE_REBUILD_SOURCES=true bash ...        # + re-fetch MISM
+# Nothing is fetched by default; the per-source files on disk are used as they are.
+#   FETCH_BIOMODELS=true   re-fetch data/biomodels.json            (every run)
+#   FETCH_TOOLDB=true      re-download TOOLDB_JSON_PATH from NDE   (every run)
+#   FETCH_MISM=true        re-fetch data/mism_models.json          (only when step 3 re-merges)
+#
+# Step 3 re-merges data/tools_combined.json when it is missing, when
+# FORCE_REBUILD_SOURCES=true, or when step 1 fetched anything; otherwise the
+# existing combined catalog is reused as-is and MISM is not fetched.
+#   FORCE_REBUILD_SOURCES=true bash scripts/build_indexes.sh                  # re-merge existing files
+#   FETCH_MISM=true FORCE_REBUILD_SOURCES=true bash scripts/build_indexes.sh  # + re-fetch MISM
+#   SEARCH_ONLY=true FETCH_BIOMODELS=true bash scripts/build_indexes.sh       # refresh search records only
 #
 # Env (see .env.example): DATA_DIR, TOOLDB_JSON_PATH, BIOMODELS_LIMIT, TOOLDB_LIMIT,
 # MISM_LIMIT, MISM_BASE_URL, QDRANT_URL, MODEL_BACKEND, OLLAMA_*/OPENAI_*,
@@ -52,57 +56,60 @@ KG="${KG_SQLITE_PATH:-$DATA/tooldb_kg.sqlite}"
 COLLECTION="${TOOLDB_QDRANT_COLLECTION:-${QDRANT_COLLECTION_NAME:-tooldb_tools}}"
 SEARCH_RECORDS="${SEARCH_RECORDS_DIR:-$DATA/search_records}"
 
-if [[ -f "$COMBINED" && "${FORCE_REBUILD_SOURCES:-false}" != "true" ]]; then
-  echo "[1-2/5] using existing static combined catalog (unchanged): $COMBINED"
-  echo "        (set FORCE_REBUILD_SOURCES=true to re-merge, add FETCH_BIOMODELS=true /"
-  echo "         FETCH_MISM=true to also re-fetch those sources over the network)"
+FETCHED=false
+
+# 1) BioModels (skip with FETCH_BIOMODELS=false — default, reuse existing data/biomodels.json)
+if [[ "${FETCH_BIOMODELS:-false}" == "true" ]]; then
+  echo "[1/5] fetching BioModels (query='$BIOMODELS_QUERY' limit=$BIOMODELS_LIMIT)"
+  "$PY" db_builder/biomodels_fetch.py \
+    --output "$DATA/biomodels.json" --query "$BIOMODELS_QUERY" --limit "$BIOMODELS_LIMIT"
+  FETCHED=true
 else
-  # 1) BioModels (skip with FETCH_BIOMODELS=false — default, reuse existing data/biomodels.json)
-  if [[ "${FETCH_BIOMODELS:-false}" == "true" ]]; then
-    echo "[1/5] fetching BioModels (query='$BIOMODELS_QUERY' limit=$BIOMODELS_LIMIT)"
-    "$PY" db_builder/biomodels_fetch.py \
-      --output "$DATA/biomodels.json" --query "$BIOMODELS_QUERY" --limit "$BIOMODELS_LIMIT"
-  else
-    echo "[1/5] skipping BioModels fetch (FETCH_BIOMODELS=false); reusing $DATA/biomodels.json if present"
-  fi
-
-  # 1a) ToolDB from the NIAID Data Ecosystem (skip with FETCH_TOOLDB=false — default, use TOOLDB_JSON_PATH as is)
-  if [[ "${FETCH_TOOLDB:-false}" == "true" ]]; then
-    echo "[1/5] fetching ToolDB (NIAID Data Ecosystem ComputationalTool records) → $TOOLDB_JSON_PATH"
-    "$PY" db_builder/tooldb_fetch.py --output "$TOOLDB_JSON_PATH"
-  else
-    echo "[1/5] skipping ToolDB fetch (FETCH_TOOLDB=false); using $TOOLDB_JSON_PATH"
-  fi
-
-  # 1b) MISM_models (skip with FETCH_MISM=false — default, reuse existing data/mism_models.json)
-  if [[ "${FETCH_MISM:-false}" == "true" ]]; then
-    echo "[1/5] fetching MISM_models (base_url=$MISM_BASE_URL limit=$MISM_LIMIT)"
-    "$PY" db_builder/mism_fetch.py \
-      --output "$DATA/mism_models.json" --base-url "$MISM_BASE_URL" --limit "$MISM_LIMIT"
-  else
-    echo "[1/5] skipping MISM fetch (FETCH_MISM=false); reusing $DATA/mism_models.json if present"
-  fi
-
-  # 2) merge all sources into one static, source-tagged JSON array
-  echo "[2/5] merging sources (tooldb + biomodels + MISM_models) → $COMBINED"
-  "$PY" db_builder/merge_sources.py \
-    --tooldb "$TOOLDB_JSON_PATH" \
-    --biomodels "$DATA/biomodels.json" \
-    --source "MISM_models=$DATA/mism_models.json" \
-    --output "$COMBINED" \
-    --tooldb-limit "$TOOLDB_LIMIT"
+  echo "[1/5] skipping BioModels fetch (FETCH_BIOMODELS=false); reusing $DATA/biomodels.json if present"
 fi
 
-# 3) keyword search: per-catalog search records (MDSC is synced live by the API)
-echo "[3/5] writing search records → $SEARCH_RECORDS"
+# 1a) ToolDB from the NIAID Data Ecosystem (skip with FETCH_TOOLDB=false — default, use TOOLDB_JSON_PATH as is)
+if [[ "${FETCH_TOOLDB:-false}" == "true" ]]; then
+  echo "[1/5] fetching ToolDB (NIAID Data Ecosystem ComputationalTool records) → $TOOLDB_JSON_PATH"
+  "$PY" db_builder/tooldb_fetch.py --output "$TOOLDB_JSON_PATH"
+  FETCHED=true
+else
+  echo "[1/5] skipping ToolDB fetch (FETCH_TOOLDB=false); using $TOOLDB_JSON_PATH"
+fi
+
+# 2) keyword search: per-catalog search records (MDSC is synced live by the API)
+echo "[2/5] writing search records → $SEARCH_RECORDS"
 "$PY" db_builder/build_search_records.py \
   --biomodels "$DATA/biomodels.json" --go-obo "$DATA/go-basic.obo" \
   --tooldb "$TOOLDB_JSON_PATH" --tooldb-limit "$TOOLDB_LIMIT" \
   --output-dir "$SEARCH_RECORDS"
 
 if [[ "${SEARCH_ONLY:-false}" == "true" ]]; then
-  echo "[done] SEARCH_ONLY=true: search records written; QV and KG indexes left as they are"
+  echo "[done] SEARCH_ONLY=true: search records written; MISM fetch, merge, QV and KG skipped"
   exit 0
+fi
+
+if [[ -f "$COMBINED" && "${FORCE_REBUILD_SOURCES:-false}" != "true" && "$FETCHED" != "true" ]]; then
+  echo "[3/5] using existing static combined catalog (unchanged): $COMBINED"
+  echo "      (set FORCE_REBUILD_SOURCES=true to re-merge; FETCH_MISM only applies to a re-merge)"
+else
+  # 3) MISM_models (skip with FETCH_MISM=false — default, reuse existing data/mism_models.json)
+  if [[ "${FETCH_MISM:-false}" == "true" ]]; then
+    echo "[3/5] fetching MISM_models (base_url=$MISM_BASE_URL limit=$MISM_LIMIT)"
+    "$PY" db_builder/mism_fetch.py \
+      --output "$DATA/mism_models.json" --base-url "$MISM_BASE_URL" --limit "$MISM_LIMIT"
+  else
+    echo "[3/5] skipping MISM fetch (FETCH_MISM=false); reusing $DATA/mism_models.json if present"
+  fi
+
+  # 3a) merge all sources into one static, source-tagged JSON array
+  echo "[3/5] merging sources (tooldb + biomodels + MISM_models) → $COMBINED"
+  "$PY" db_builder/merge_sources.py \
+    --tooldb "$TOOLDB_JSON_PATH" \
+    --biomodels "$DATA/biomodels.json" \
+    --source "MISM_models=$DATA/mism_models.json" \
+    --output "$COMBINED" \
+    --tooldb-limit "$TOOLDB_LIMIT"
 fi
 
 # 4) QV: prepare → embed → load Qdrant

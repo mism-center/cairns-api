@@ -32,9 +32,11 @@ def curie_from_iri(iri: Optional[str]) -> Optional[str]:
         return None
     match = _IDENTIFIERS_ORG.match(iri)
     if match:
-        return bioregistry.normalize_curie(f"{match.group(1)}:{match.group(2)}")
-    curie = bioregistry.curie_from_iri(iri)
-    return bioregistry.normalize_curie(curie) if curie else None
+        curie = bioregistry.normalize_curie(f"{match.group(1)}:{match.group(2)}")
+    else:
+        curie = bioregistry.curie_from_iri(iri)
+        curie = bioregistry.normalize_curie(curie) if curie else None
+    return curie if curie and bioregistry.is_valid_curie(curie) else None
 
 
 def term_field(curie: str) -> Optional[str]:

@@ -58,7 +58,7 @@ spec:
             failureThreshold: {{ .Values.startupProbe.failureThreshold }}
             periodSeconds: {{ .Values.startupProbe.periodSeconds }}
           readinessProbe:
-            httpGet: {path: /health, port: http}   # 503 while Qdrant/LLM/KG or the first search sync are not ready
+            httpGet: {path: /ready, port: http}    # only the first search sync; chat deps are reported by /health
             periodSeconds: 15
             timeoutSeconds: 10
           livenessProbe:

@@ -87,11 +87,7 @@ def to_search_record(model: dict, public_url: str) -> SearchRecord:
         source_identifier=identifier,
         source_url=blank_to_none(model.get("source_url")),
         source_revision=blank_to_none(model.get("source_revision")),
-        mdsc=MdscFields(
-            execution_type=blank_to_none(model.get("execution_type")),
-            env_build_status=blank_to_none(model.get("env_build_status")),
-            image_review_status=blank_to_none(model.get("image_review_status")),
-        ),
+        mdsc=MdscFields(),
         languages=[v for v in (blank_to_none(x) for x in model.get("languages") or []) if v],
         format_tags=[v for v in (blank_to_none(x) for x in model.get("format_tags") or []) if v],
         size_bytes=model.get("size_bytes"),
@@ -137,12 +133,14 @@ class MdscSource:
         return None
 
     def load(self) -> list[SearchRecord]:
+        public = [m for m in fetch_models(self.api_url) if is_public(m)]
         records = []
-        for model in fetch_models(self.api_url):
-            if not is_public(model):
-                continue
+        for model in public:
             try:
                 records.append(to_search_record(model, self.public_url))
             except (KeyError, ValidationError) as exc:
                 log.warning("skipping MDSC model %s: %s", model.get("id"), exc)
+        if public and not records:
+            # Failing keeps the catalog's previous records; a schema mismatch must not empty it.
+            raise RuntimeError(f"none of the {len(public)} public MDSC models converted to a search record")
         return records

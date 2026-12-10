@@ -4,6 +4,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+import search.query as search_query
 from search.api import build_router
 from search.query import SearchRequest, run_search
 from search.records import SearchRecord
@@ -25,7 +26,7 @@ VIVA = rec(
     description="A composable framework for simulating populations of growing, dividing cells",
     organisms=[ECOLI],
     biological_processes=[{"label": "chemotaxis", "curie": "go:0006935"}],
-    mdsc={"execution_type": "pip", "runnable": False},
+    mdsc={"runnable": False},
     created_at="2026-10-13T14:23:49Z",
 )
 RUNNER = rec(
@@ -93,8 +94,18 @@ def test_all_words_must_match(store):
     assert ids(search(store, query="chemotaxis receptor")) == ["biomodels:MODEL2"]
 
 
-def test_alternate_id_is_searchable(store):
-    assert ids(search(store, query="BIOMD0000000001")) == ["biomodels:MODEL6613849442"]
+@pytest.mark.parametrize(
+    "query, found",
+    [
+        ("biomodels:MODEL6613849442", "biomodels:MODEL6613849442"),
+        ("biomodels:BIOMD0000000001", "biomodels:MODEL6613849442"),
+        ("BIOMD0000000001", "biomodels:MODEL6613849442"),
+        ("mdsc:5fcc2140", "mdsc:5fcc2140"),
+        ("5fcc2140", "mdsc:5fcc2140"),
+    ],
+)
+def test_ids_and_alternate_ids_are_searchable_in_full_or_local_form(store, query, found):
+    assert ids(search(store, query=query)) == [found]
 
 
 @pytest.mark.parametrize("query", ['NEAR("x" OR', '"unbalanced', "a:b* -c", "AND", "*", "^"])
@@ -201,6 +212,25 @@ def test_sort_by_created_at_ascending_keeps_nulls_last(store):
     assert ids(resp)[:3] == ["biomodels:MODEL6613849442", "mdsc:runner", "mdsc:5fcc2140"]
 
 
+def test_one_search_reads_one_snapshot_while_a_sync_commits(store, monkeypatch):
+    before = ids(search(store))
+    real_facet = search_query._facet
+    synced = []
+
+    def facet_after_a_sync(*args, **kwargs):
+        if not synced:
+            new = [rec(id=f"biomodels:NEW{i}", name=f"new {i}") for i in range(3)]
+            synced.append(SearchStore(store.path).replace_catalog("biomodels", new))
+        return real_facet(*args, **kwargs)
+
+    monkeypatch.setattr(search_query, "_facet", facet_after_a_sync)
+    resp = search(store, aggs={"resource_type": {}})
+    assert synced
+    assert resp.total == sum(buckets(resp, "resource_type").values()) == 5
+    assert ids(resp) == before
+    assert search(store).total == 6
+
+
 IMPORT = rec(
     id="mdsc:imported",
     catalogs=["mdsc"],
@@ -281,6 +311,8 @@ def test_endpoint_response_shape(client):
         {"filters": {"organisms": [True]}},
         {"filters": {"mdsc.runnable": ["true"]}},
         {"filters": {"created_at": {"gte": "yesterday"}}},
+        {"filters": {"created_at": {"lte": "9999-12-31"}}},
+        {"filters": {"created_at": {"gte": "0001-01-01T00:00:00+05:00"}}},
         {"aggs": {"created_at": {}}},
         {"aggs": {"organisms": {"size": 101}}},
         {"limit": 0},

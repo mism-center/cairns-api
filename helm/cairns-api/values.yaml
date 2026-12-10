@@ -113,7 +113,7 @@ indexBuild:
   # "true" = download the catalog (NIAID Data Ecosystem ComputationalTool records) to tooldbJsonPath.
   fetchTooldb: "false"
   toolDbLimit: "0"                    # 0 = all
-  biomodelsLimit: "200"               # 0 = all
+  biomodelsLimit: "0"                 # 0 = all
   biomodelsQuery: "*"
   # BioModels API base; empty = https://www.biomodels.org.
   biomodelsBaseUrl: ""

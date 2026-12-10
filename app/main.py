@@ -7,7 +7,8 @@ collaborators can call it from their own server/environment.
 Endpoints
 ---------
 GET  /            → service metadata
-GET  /health      → readiness probe (checks Qdrant / Ollama / KG index)
+GET  /health      → dependency status (Qdrant / Ollama / KG index / search sync)
+GET  /ready       → readiness probe (the keyword-search index has finished its first sync)
 POST /recommend   → run a question through the agent, return grounded answer + evidence
 
 The agent graph is async; we drive it from a single long-lived event loop in a
@@ -94,8 +95,8 @@ class RecommendResponse(BaseModel):
 
 # ── app ────────────────────────────────────────────────────────────────────────
 # Mounted under a subpath of the model-discovery gateway (e.g. ROOT_PATH=/cairns).
-# Starlette strips root_path before route matching, so "/health" (probes hitting the
-# pod directly) and "/cairns/health" (through the ingress) both resolve.
+# Starlette strips root_path before route matching, so "/ready" (probes hitting the
+# pod directly) and "/cairns/ready" (through the ingress) both resolve.
 ROOT_PATH = os.getenv("ROOT_PATH", "").rstrip("/")
 
 search_store = SearchStore(config.SEARCH_SQLITE_PATH)
@@ -164,7 +165,8 @@ def root() -> dict[str, Any]:
         "endpoints": {
             "POST /recommend": "ask a question",
             "POST /search": "keyword search with filters and facets",
-            "GET /health": "readiness",
+            "GET /health": "dependency status",
+            "GET /ready": "readiness",
         },
         "backend": config.MODEL_BACKEND,
     }
@@ -200,18 +202,26 @@ def health(response: Response) -> dict[str, Any]:
     status["checks"]["kg_index"] = "ok" if kg_ok else "missing"
     status["ok"] &= kg_ok
 
-    # The index starts empty on each pod, so readiness waits for the first sync pass. After that a failing
-    # catalog sync is informational only: search keeps serving that catalog's last good records.
-    if search_sync.first_pass_done.is_set():
+    # Once ready, a failing catalog sync is informational only: search keeps serving that catalog's last good records.
+    if search_sync.ready.is_set():
         status["checks"]["search_sync"] = search_sync.describe()
     else:
         status["checks"]["search_sync"] = "starting"
         status["ok"] = False
 
-    # Non-2xx when degraded -> readiness probe pulls the pod out of the Service.
+    # For monitoring only; the readiness probe uses /ready.
     if not status["ok"]:
         response.status_code = 503
     return status
+
+
+@app.get("/ready")
+def ready(response: Response) -> dict[str, Any]:
+    # Only the search index gates traffic: /search uses neither Qdrant, the LLM nor the KG.
+    if search_sync.ready.is_set():
+        return {"ready": True}
+    response.status_code = 503
+    return {"ready": False, "search_sync": "starting"}
 
 
 @app.post("/recommend", response_model=RecommendResponse)

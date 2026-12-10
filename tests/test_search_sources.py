@@ -87,6 +87,9 @@ def test_obsolete_go_terms_follow_their_replacement_or_lose_the_prefix(go):
         ("http://identifiers.org/kisao/KISAO_0000019", "biomodels.kisao:0000019"),
         ("https://identifiers.org/doi:10.1126/scisignal.aaz1482", "doi:10.1126/scisignal.aaz1482"),
         ("http://edamontology.org/topic_0622", "edam.topic:0622"),
+        ("https://identifiers.org/mamo/MAMO_OTHER", None),
+        ("http://identifiers.org/taxonomy/", None),
+        ("http://identifiers.org/taxonomy/562/", None),
         ("not an iri", None),
         ("", None),
         (None, None),
@@ -310,8 +313,7 @@ def test_mdsc_record():
     assert [(a.name, a.orcid, a.affiliation) for a in record.authors] == [("Jane Author", None, None)]
     assert [(t.label, t.curie) for t in record.organisms] == [("Escherichia coli", None)]
     assert record.model_scales == ["cellular", "population"]
-    assert record.mdsc.execution_type == "pip"
-    assert record.mdsc.runnable is None
+    assert record.mdsc.model_dump() == {"runnable": None}
     assert record.source_repository is None and record.alternate_ids == []
     assert "contact_email" not in record.model_dump_json()
 
@@ -377,3 +379,16 @@ def test_mdsc_source_skips_private_and_malformed_models(monkeypatch):
     monkeypatch.setattr(mdsc.requests, "get", _fake_listing(models))
     records = mdsc.MdscSource("https://mdsc.example.org/api/v1", "https://mdsc.example.org").load()
     assert [r.id for r in records] == ["mdsc:5fcc2140-b6e8-44cf-935a-bc2ab809c659"]
+
+
+def test_mdsc_source_fails_when_no_public_model_converts(monkeypatch):
+    models = [{**MDSC_MODEL, "id": f"bad{i}", "created_at": "not a date"} for i in range(2)]
+    monkeypatch.setattr(mdsc.requests, "get", _fake_listing(models))
+    with pytest.raises(RuntimeError):
+        mdsc.MdscSource("https://mdsc.example.org/api/v1", "https://mdsc.example.org").load()
+
+
+def test_mdsc_source_with_no_public_models_is_empty(monkeypatch):
+    models = [{**MDSC_MODEL, "registration_status": "pending"}]
+    monkeypatch.setattr(mdsc.requests, "get", _fake_listing(models))
+    assert mdsc.MdscSource("https://mdsc.example.org/api/v1", "https://mdsc.example.org").load() == []

@@ -56,8 +56,8 @@ spec:
               value: {{ .Values.indexBuild.biomodelsQuery | quote }}
             - name: FETCH_BIOMODELS
               value: {{ .Values.indexBuild.fetchBiomodels | quote }}
-            # MISM_models is the third source; off by default like BioModels, so a
-            # re-run reuses whatever per-source JSON is already on the PVC.
+            # MISM_models only feeds the combined catalog behind QV/KG (/recommend):
+            # fetched only when that catalog is re-merged, never on a searchOnly run.
             - name: FETCH_MISM
               value: {{ .Values.indexBuild.fetchMism | quote }}
             - name: MISM_BASE_URL

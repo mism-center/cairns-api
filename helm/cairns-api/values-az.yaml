@@ -101,7 +101,7 @@ indexBuild:
   enabled: false
   tooldbJsonPath: /data/tooldb.json   # place the catalog on the PVC first
   toolDbLimit: "0"                    # 0 = all
-  biomodelsLimit: "200"
+  biomodelsLimit: "0"
   biomodelsQuery: "*"
   # BioModels (biomodels.org) sits behind a CloudFront WAF that 403s the AKS
   # egress IP, so AKS fetches through the proxy on sterling.

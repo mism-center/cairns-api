@@ -11,6 +11,8 @@ import time
 from pathlib import Path
 from typing import Callable, Optional, Protocol
 
+from pydantic import ValidationError
+
 from search.records import SearchRecord
 from search.store import SearchStore
 
@@ -39,7 +41,19 @@ class FileSource:
 
     def load(self) -> list[SearchRecord]:
         data = json.loads(self.path.read_text(encoding="utf-8"))
-        return [SearchRecord.model_validate(item) for item in data]
+        records: list[SearchRecord] = []
+        errors: list[ValidationError] = []
+        for item in data:
+            try:
+                records.append(SearchRecord.model_validate(item))
+            except ValidationError as exc:
+                errors.append(exc)
+        if data and not records:
+            # Failing keeps the catalog's previous records; a schema mismatch must not empty it.
+            raise ValueError(f"{self.path}: none of its {len(data)} records is valid") from errors[0]
+        if errors:
+            log.warning("search sync: %s: skipping %d invalid records; first: %s", self.path, len(errors), errors[0])
+        return records
 
 
 def catalog_sources(records_dir: Optional[Path], live: list[Source]) -> Callable[[], list[Source]]:
@@ -68,8 +82,8 @@ class CatalogSync:
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self.status: dict[str, dict] = {}
-        # Set once every source has been tried, whatever the outcome.
-        self.first_pass_done = threading.Event()
+        # Set after the first pass in which every source synced or the index held records; never cleared.
+        self.ready = threading.Event()
 
     def run_once(self) -> None:
         try:
@@ -77,11 +91,16 @@ class CatalogSync:
         except Exception:  # noqa: BLE001
             log.exception("search sync: listing sources failed")
             return
-        for source in sources:
-            self._sync(source)
-        self.first_pass_done.set()
+        synced = [self._sync(source) for source in sources]
+        if self.ready.is_set():
+            return
+        try:
+            if all(synced) or self._store.has_records():
+                self.ready.set()
+        except Exception:  # noqa: BLE001
+            log.exception("search sync: checking the index for records failed")
 
-    def _sync(self, source: Source) -> None:
+    def _sync(self, source: Source) -> bool:
         catalog = source.catalog
         try:
             signature = source.signature()
@@ -93,6 +112,7 @@ class CatalogSync:
                         catalog, stats["records"], stats["changed"], stats["removed"],
                     )
             self.status[catalog] = {"ok": True, "at": time.time()}
+            return True
         except Exception as exc:  # noqa: BLE001
             log.exception("search sync: catalog %s failed; keeping its previous records", catalog)
             previous = self.status.get(catalog, {})
@@ -102,6 +122,7 @@ class CatalogSync:
                 "error": f"{type(exc).__name__}: {exc}",
                 "last_ok_at": previous.get("at") if previous.get("ok") else previous.get("last_ok_at"),
             }
+            return False
 
     def describe(self) -> dict[str, str]:
         now = time.time()

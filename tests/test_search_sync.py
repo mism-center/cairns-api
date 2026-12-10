@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import time
 from pathlib import Path
 
@@ -10,7 +11,7 @@ import pytest
 import build_search_records
 from search.query import SearchRequest, run_search
 from search.records import SearchRecord
-from search.store import SearchStore
+from search.store import INDEX_VERSION, SearchStore
 from search.sync import CatalogSync, FileSource, catalog_sources
 
 REPO = Path(__file__).resolve().parents[1]
@@ -62,6 +63,25 @@ def test_catalog_signature_is_recorded(store):
     store.replace_catalog("tooldb", [rec("tooldb:x", "x")], signature="123:456")
     assert store.catalog_signature("tooldb") == "123:456"
     assert store.catalog_signature("biomodels") is None
+
+
+def test_index_of_another_version_is_rebuilt_empty(tmp_path):
+    path = tmp_path / "search.sqlite"
+    SearchStore(path).replace_catalog("tooldb", [rec("tooldb:x", "xenon")], signature="123:456")
+    assert names(SearchStore(path)) == ["xenon"]
+
+    conn = sqlite3.connect(path)
+    conn.execute(f"PRAGMA user_version = {INDEX_VERSION + 1}")
+    conn.close()
+
+    reopened = SearchStore(path)
+    assert names(reopened) == []
+    assert reopened.catalog_signature("tooldb") is None
+    conn = reopened.connect()
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == INDEX_VERSION
+    finally:
+        conn.close()
 
 
 def write_records(path: Path, records: list[SearchRecord], mtime_ns: int) -> None:
@@ -138,13 +158,60 @@ def test_failing_source_keeps_its_previous_records(store):
     assert "ConnectionError: MDSC unreachable" in sync.describe()["mdsc"]
 
 
-def test_first_pass_is_done_after_every_source_was_tried_even_if_one_failed(store):
+def test_not_ready_while_every_pass_fails_on_an_empty_index_and_ready_stays_set(store):
+    live = LiveSource([])
+    live.error = ConnectionError("MDSC unreachable")
+    sync = CatalogSync(store, catalog_sources(None, [live]), interval_seconds=60)
+    sync.run_once()
+    assert not sync.ready.is_set()
+
+    live.error = None
+    sync.run_once()
+    assert sync.ready.is_set()
+
+    live.error = ConnectionError("MDSC unreachable")
+    sync.run_once()
+    assert sync.ready.is_set()
+
+
+def test_ready_when_a_source_fails_but_another_loaded_records(store, tmp_path):
+    write_records(tmp_path / "tooldb.json", [rec("tooldb:x", "xenon")], mtime_ns=1_000_000_000)
     failing = LiveSource([])
     failing.error = ConnectionError("MDSC unreachable")
-    sync = CatalogSync(store, catalog_sources(None, [failing]), interval_seconds=60)
-    assert not sync.first_pass_done.is_set()
+    sync = CatalogSync(store, catalog_sources(tmp_path, [failing]), interval_seconds=60)
     sync.run_once()
-    assert sync.first_pass_done.is_set()
+    assert sync.ready.is_set()
+
+
+def test_ready_when_every_source_synced_even_with_nothing_to_load(store):
+    sync = CatalogSync(store, catalog_sources(None, [LiveSource([])]), interval_seconds=60)
+    sync.run_once()
+    assert sync.ready.is_set()
+    assert not store.has_records()
+
+
+def test_file_source_skips_invalid_records(tmp_path):
+    path = tmp_path / "tooldb.json"
+    path.write_text(
+        json.dumps([json.loads(rec("tooldb:x", "xenon").model_dump_json()), {"id": "tooldb:bad"}]),
+        encoding="utf-8",
+    )
+    assert [r.id for r in FileSource(path).load()] == ["tooldb:x"]
+
+
+def test_file_source_with_no_valid_record_fails_and_keeps_the_catalog(store, tmp_path):
+    path = tmp_path / "tooldb.json"
+    write_records(path, [rec("tooldb:x", "xenon")], mtime_ns=1_000_000_000)
+    sync = CatalogSync(store, catalog_sources(tmp_path, []), interval_seconds=60)
+    sync.run_once()
+
+    path.write_text(json.dumps([{"id": "tooldb:bad"}, {"id": "tooldb:worse"}]), encoding="utf-8")
+    os.utime(path, ns=(2_000_000_000, 2_000_000_000))
+    with pytest.raises(ValueError):
+        FileSource(path).load()
+    sync.run_once()
+    assert names(store) == ["xenon"]
+    assert sync.describe()["tooldb"].startswith("failing")
 
 
 def test_live_source_wins_over_a_file_for_the_same_catalog(store, tmp_path):
