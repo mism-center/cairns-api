@@ -110,9 +110,10 @@ with filters, facet counts, sorting and paging. Backed by a SQLite FTS5 index at
 
 **How records get in.** A background thread in the API is the index's only writer. Every
 `SEARCH_SYNC_INTERVAL_SECONDS` (default 60) it:
-- re-pulls MDSC's public models from `MDSC_API_URL` and makes them the `mdsc` catalog's
-  full set, so publishes, withdrawals and superseded versions show up within one interval.
-  A failed pull keeps the previous MDSC records;
+- re-pulls MDSC's search-record feed (`<MDSC_API_URL>/search-records`) and makes it the
+  `mdsc` catalog's full set, so publishes, withdrawals and superseded versions show up within
+  one interval. A feed whose `ETag` is unchanged is not reloaded. A failed pull keeps the
+  previous MDSC records;
 - loads any `<catalog>.json` in `SEARCH_RECORDS_DIR` whose file changed since it was last
   loaded. `build_indexes.sh` writes `biomodels.json` and `tooldb.json` there
   (`db_builder/build_search_records.py`).
@@ -328,7 +329,7 @@ All via environment (see `.env.example`). Key ones:
 | `SEARCH_SQLITE_PATH` | keyword-search index file |
 | `SEARCH_RECORDS_DIR` | per-catalog search-record files the API loads when they change |
 | `SEARCH_SYNC_INTERVAL_SECONDS` | how often the API re-pulls MDSC and checks `SEARCH_RECORDS_DIR` (default 60) |
-| `MDSC_API_URL` / `MDSC_PUBLIC_URL` | MDSC API to poll (empty disables) / landing-page host (default: the API's host) |
+| `MDSC_API_URL` | MDSC API base whose `/search-records` feed is polled, e.g. `https://host/api/v1` (empty disables) |
 | `TOOLDB_JSON_PATH` | input ToolDB catalog |
 | `TOOLDB_LIMIT` / `BIOMODELS_LIMIT` / `BIOMODELS_QUERY` / `FETCH_BIOMODELS` | ToolDB/BioModels index build inputs |
 | `MISM_LIMIT` / `MISM_BASE_URL` / `FETCH_MISM` | MISM_models index build inputs |
@@ -387,7 +388,7 @@ helm upgrade cairns ./helm/cairns-api -n model-discovery --set indexBuild.enable
 | `indexBuild.searchOnly` | `"false"` | only write keyword-search records; skip embedding + KG |
 | `indexBuild.biomodelsBaseUrl` | `""` | BioModels API base (a proxy); empty = www.biomodels.org |
 | `search.syncIntervalSeconds` | `60` | keyword-search sync interval |
-| `search.mdsc.apiUrl` / `search.mdsc.publicUrl` | mism-dev API / `""` | MDSC poll source / landing-page host |
+| `search.mdsc.apiUrl` | mism-dev API | MDSC poll source (empty disables) |
 
 ### Qdrant: bundled or external
 

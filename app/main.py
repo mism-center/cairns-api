@@ -104,7 +104,7 @@ search_sync = CatalogSync(
     search_store,
     catalog_sources(
         Path(config.SEARCH_RECORDS_DIR),
-        [MdscSource(config.MDSC_API_URL, config.MDSC_PUBLIC_URL)] if config.MDSC_API_URL else [],
+        [MdscSource(config.MDSC_API_URL)] if config.MDSC_API_URL else [],
     ),
     config.SEARCH_SYNC_INTERVAL_SECONDS,
 )

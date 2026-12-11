@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pytest
+import requests
 
 from search.curies import curie_from_iri, term_field
 from search.ontologies import GeneOntology
 from search.sources import biomodels, mdsc, tooldb
+from search.store import SearchStore
+from search.sync import CatalogSync, catalog_sources
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -280,115 +284,174 @@ def test_tooldb_citations_become_publications():
     assert [(p.title, p.doi) for p in record.publications] == [("Paper", "10.1/abc")]
 
 
-MDSC_MODEL = {
-    "id": "5fcc2140-b6e8-44cf-935a-bc2ab809c659",
-    "name": "viva-munk",
-    "description": "A composable framework for simulating populations of growing, dividing cells",
-    "registration_status": "approved",
-    "status": "active",
+FEED_URL = "https://mdsc.example.org/api/v1/search-records"
+FEED_RECORD = {
+    "id": "mdsc:5fcc2140-b6e8-44cf-935a-bc2ab809c659",
+    "catalogs": ["mdsc"],
     "resource_type": "model",
-    "version": "0.0.1",
-    "license": "MIT",
-    "authors": [{"name": "Jane Author", "orcid": "", "affiliation": "", "role": "author"}, {"name": ""}],
-    "publications": [],
-    "organisms": ["Escherichia coli"],
-    "model_scales": ["cellular", "population"],
-    "format_tags": [],
-    "execution_type": "pip",
-    "image_review_status": "not_applicable",
-    "source_repository": "",
-    "source_identifier": "",
-    "created_at": "2026-10-13T14:23:49.193829Z",
-    "updated_at": "2026-10-13T16:01:47Z",
-    "date_published": None,
-    "contact_email": "someone@example.org",
+    "url": "https://mdsc.example.org/models/5fcc2140-b6e8-44cf-935a-bc2ab809c659",
+    "name": "viva-munk",
+    "mdsc": {"runnable": True},
+    "organisms": [{"label": "Escherichia coli", "curie": "ncbitaxon:562"}],
 }
 
 
-def test_mdsc_record():
-    record = mdsc.to_search_record(MDSC_MODEL, "https://mdsc.example.org")
-    assert record.id == "mdsc:5fcc2140-b6e8-44cf-935a-bc2ab809c659"
-    assert record.catalogs == ["mdsc"]
-    assert record.url == "https://mdsc.example.org/models/5fcc2140-b6e8-44cf-935a-bc2ab809c659"
-    assert [(a.name, a.orcid, a.affiliation) for a in record.authors] == [("Jane Author", None, None)]
-    assert [(t.label, t.curie) for t in record.organisms] == [("Escherichia coli", None)]
-    assert record.model_scales == ["cellular", "population"]
-    assert record.mdsc.model_dump() == {"runnable": None}
-    assert record.source_repository is None and record.alternate_ids == []
-    assert "contact_email" not in record.model_dump_json()
-
-
-def test_mdsc_import_lists_upstream_catalog_and_replaces_it():
-    model = {**MDSC_MODEL, "source_repository": "biomodels", "source_identifier": "MODEL6613849442"}
-    record = mdsc.to_search_record(model, "https://mdsc.example.org")
-    assert record.catalogs == ["mdsc", "biomodels"]
-    assert record.alternate_ids == ["biomodels:MODEL6613849442"]
-    assert record.replaces == "biomodels:MODEL6613849442"
-
-
-@pytest.mark.parametrize(
-    "overrides, public",
-    [
-        ({}, True),
-        ({"status": None}, True),
-        ({"registration_status": "pending"}, False),
-        ({"status": "superseded"}, False),
-    ],
-)
-def test_mdsc_only_public_models(overrides, public):
-    assert mdsc.is_public({**MDSC_MODEL, **overrides}) is public
-
-
 class _FakeResponse:
-    def __init__(self, body):
+    def __init__(self, status_code, body=None, headers=None):
+        self.status_code = status_code
         self._body = body
-
-    def raise_for_status(self):
-        pass
+        self.headers = requests.structures.CaseInsensitiveDict(headers or {})
 
     def json(self):
         return self._body
 
 
-def _fake_listing(models, total=None):
-    def get(url, params, headers, timeout):
-        offset, limit = params["offset"], params["limit"]
-        return _FakeResponse({"total": len(models) if total is None else total, "results": models[offset : offset + limit]})
+class _FakeFeed:
+    def __init__(self, body, etag='"v1"', status=200):
+        self.body, self.etag, self.status = body, etag, status
+        self.sent: list[dict] = []
 
-    return get
-
-
-def test_mdsc_fetch_pages_through_the_listing(monkeypatch):
-    models = [{**MDSC_MODEL, "id": f"m{i}"} for i in range(mdsc.PAGE_SIZE + 5)]
-    monkeypatch.setattr(mdsc.requests, "get", _fake_listing(models))
-    assert [m["id"] for m in mdsc.fetch_models("https://mdsc.example.org/api/v1")] == [m["id"] for m in models]
-
-
-def test_mdsc_fetch_refuses_a_short_listing(monkeypatch):
-    monkeypatch.setattr(mdsc.requests, "get", _fake_listing([MDSC_MODEL], total=2))
-    with pytest.raises(RuntimeError):
-        mdsc.fetch_models("https://mdsc.example.org/api/v1")
+    def __call__(self, url, headers, timeout):
+        assert url == FEED_URL
+        self.sent.append(dict(headers))
+        if self.status != 200:
+            return _FakeResponse(self.status)
+        if self.etag and headers.get("If-None-Match") == self.etag:
+            return _FakeResponse(304)
+        return _FakeResponse(200, self.body, {"ETag": self.etag} if self.etag else {})
 
 
-def test_mdsc_source_skips_private_and_malformed_models(monkeypatch):
-    models = [
-        MDSC_MODEL,
-        {**MDSC_MODEL, "id": "pending", "registration_status": "pending"},
-        {**MDSC_MODEL, "id": "bad", "created_at": "not a date"},
-    ]
-    monkeypatch.setattr(mdsc.requests, "get", _fake_listing(models))
-    records = mdsc.MdscSource("https://mdsc.example.org/api/v1", "https://mdsc.example.org").load()
-    assert [r.id for r in records] == ["mdsc:5fcc2140-b6e8-44cf-935a-bc2ab809c659"]
+@pytest.fixture
+def feed(monkeypatch):
+    def serve(body, **kwargs) -> _FakeFeed:
+        fake = _FakeFeed(body, **kwargs)
+        monkeypatch.setattr(mdsc.requests, "get", fake)
+        return fake
+
+    return serve
 
 
-def test_mdsc_source_fails_when_no_public_model_converts(monkeypatch):
-    models = [{**MDSC_MODEL, "id": f"bad{i}", "created_at": "not a date"} for i in range(2)]
-    monkeypatch.setattr(mdsc.requests, "get", _fake_listing(models))
-    with pytest.raises(RuntimeError):
-        mdsc.MdscSource("https://mdsc.example.org/api/v1", "https://mdsc.example.org").load()
+def mdsc_source() -> mdsc.MdscSource:
+    return mdsc.MdscSource("https://mdsc.example.org/api/v1/")
 
 
-def test_mdsc_source_with_no_public_models_is_empty(monkeypatch):
-    models = [{**MDSC_MODEL, "registration_status": "pending"}]
-    monkeypatch.setattr(mdsc.requests, "get", _fake_listing(models))
-    assert mdsc.MdscSource("https://mdsc.example.org/api/v1", "https://mdsc.example.org").load() == []
+def mdsc_sync(tmp_path, source) -> tuple[SearchStore, CatalogSync]:
+    store = SearchStore(tmp_path / "search.sqlite")
+    return store, CatalogSync(store, catalog_sources(None, [source]), interval_seconds=60)
+
+
+def test_mdsc_200_returns_the_etag_and_load_uses_the_kept_body(feed):
+    fake = feed([FEED_RECORD])
+    source = mdsc_source()
+    assert source.signature() == '"v1"'
+    [record] = source.load()
+    assert record.id == FEED_RECORD["id"]
+    assert record.mdsc.runnable is True
+    assert [(t.label, t.curie) for t in record.organisms] == [("Escherichia coli", "ncbitaxon:562")]
+    assert fake.sent == [{"Accept": "application/json"}]
+
+
+def test_mdsc_304_returns_the_last_etag_and_a_change_returns_the_new_one(feed):
+    fake = feed([FEED_RECORD])
+    source = mdsc_source()
+    source.signature()
+    source.load()
+
+    assert source.signature() == '"v1"'
+    assert fake.sent[-1]["If-None-Match"] == '"v1"'
+
+    fake.body, fake.etag = [{**FEED_RECORD, "name": "renamed"}], '"v2"'
+    assert source.signature() == '"v2"'
+    assert fake.sent[-1]["If-None-Match"] == '"v1"'
+    assert [r.name for r in source.load()] == ["renamed"]
+
+
+def test_mdsc_without_an_etag_always_loads(feed):
+    fake = feed([FEED_RECORD], etag=None)
+    source = mdsc_source()
+    assert source.signature() is None
+    assert [r.id for r in source.load()] == [FEED_RECORD["id"]]
+    source.signature()
+    assert "If-None-Match" not in fake.sent[-1]
+
+
+def test_mdsc_load_without_a_kept_body_fetches_unconditionally(feed):
+    fake = feed([FEED_RECORD])
+    assert [r.id for r in mdsc_source().load()] == [FEED_RECORD["id"]]
+
+    source = mdsc_source()
+    source.signature()
+    source.load()
+    source.signature()
+    assert [r.id for r in source.load()] == [FEED_RECORD["id"]]
+    assert "If-None-Match" not in fake.sent[-1]
+
+
+def test_mdsc_skips_invalid_records_with_one_warning(feed, caplog):
+    feed([FEED_RECORD, {"id": "mdsc:bad"}, "not a record"])
+    source = mdsc_source()
+    source.signature()
+    with caplog.at_level(logging.WARNING, logger=mdsc.__name__):
+        assert [r.id for r in source.load()] == [FEED_RECORD["id"]]
+    assert len(caplog.records) == 1
+    assert "skipping 2 invalid records" in caplog.text
+
+
+def test_mdsc_with_no_valid_record_fails_and_keeps_the_catalog(feed, tmp_path):
+    fake = feed([FEED_RECORD])
+    store, sync = mdsc_sync(tmp_path, mdsc_source())
+    sync.run_once()
+
+    fake.body, fake.etag = [{"id": "mdsc:bad"}, {"id": "mdsc:worse"}], '"v2"'
+    sync.run_once()
+    assert store.catalog_signature("mdsc") == '"v1"'
+    assert store.has_records()
+    assert sync.describe()["mdsc"].startswith("failing")
+    assert "ValueError" in sync.describe()["mdsc"]
+
+
+def test_mdsc_empty_feed_empties_the_catalog(feed, tmp_path):
+    fake = feed([FEED_RECORD])
+    store, sync = mdsc_sync(tmp_path, mdsc_source())
+    sync.run_once()
+    assert store.has_records()
+
+    fake.body, fake.etag = [], '"v2"'
+    sync.run_once()
+    assert not store.has_records()
+    assert sync.describe()["mdsc"].startswith("ok")
+
+
+@pytest.mark.parametrize("status", [204, 404, 500])
+def test_mdsc_error_status_raises(feed, status):
+    feed([FEED_RECORD], status=status)
+    with pytest.raises(requests.HTTPError):
+        mdsc_source().signature()
+    with pytest.raises(requests.HTTPError):
+        mdsc_source().load()
+
+
+def test_mdsc_body_that_is_not_an_array_raises(feed):
+    feed({"results": [FEED_RECORD]})
+    with pytest.raises(ValueError):
+        mdsc_source().signature()
+
+
+def test_mdsc_unchanged_etag_skips_the_reload(feed, tmp_path):
+    fake = feed([FEED_RECORD])
+    source = mdsc_source()
+    loads = []
+    load = source.load
+
+    def counting_load():
+        loads.append(1)
+        return load()
+
+    source.load = counting_load
+    store, sync = mdsc_sync(tmp_path, source)
+    sync.run_once()
+    sync.run_once()
+    assert len(loads) == 1
+    assert [headers.get("If-None-Match") for headers in fake.sent] == [None, '"v1"']
+    assert store.catalog_signature("mdsc") == '"v1"'
+    assert sync.describe()["mdsc"].startswith("ok")

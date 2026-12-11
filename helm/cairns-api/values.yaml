@@ -60,8 +60,6 @@ search:
   mdsc:
     # Empty disables the MDSC poll.
     apiUrl: "https://mism-dev.renci.org/api/v1"
-    # Landing pages are <publicUrl>/models/<id>. Empty = scheme and host of apiUrl.
-    publicUrl: ""
 
 # ── NetworkPolicy ─────────────────────────────────────────────────────────────
 # Turn on in namespaces that default-deny ingress: opens API/job -> Qdrant and

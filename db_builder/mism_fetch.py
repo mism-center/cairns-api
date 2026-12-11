@@ -106,7 +106,7 @@ def to_tool_record(model: dict) -> dict:
     execution_type = model.get("execution_type")
 
     topics = [{"name": str(scale)} for scale in (model.get("model_scales") or []) if scale]
-    topics += [{"name": str(org)} for org in (model.get("organisms") or []) if org]
+    topics += [{"name": org["label"]} for org in (model.get("organisms") or [])]
 
     external_ids = model.get("external_ids") or {}
     url = (

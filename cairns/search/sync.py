@@ -40,20 +40,24 @@ class FileSource:
         return f"{stat.st_mtime_ns}:{stat.st_size}"
 
     def load(self) -> list[SearchRecord]:
-        data = json.loads(self.path.read_text(encoding="utf-8"))
-        records: list[SearchRecord] = []
-        errors: list[ValidationError] = []
-        for item in data:
-            try:
-                records.append(SearchRecord.model_validate(item))
-            except ValidationError as exc:
-                errors.append(exc)
-        if data and not records:
-            # Failing keeps the catalog's previous records; a schema mismatch must not empty it.
-            raise ValueError(f"{self.path}: none of its {len(data)} records is valid") from errors[0]
-        if errors:
-            log.warning("search sync: %s: skipping %d invalid records; first: %s", self.path, len(errors), errors[0])
-        return records
+        return parse_records(json.loads(self.path.read_text(encoding="utf-8")), str(self.path))
+
+
+def parse_records(items: list, origin: str) -> list[SearchRecord]:
+    """The valid SearchRecords among items, skipping invalid ones with one warning."""
+    records: list[SearchRecord] = []
+    errors: list[ValidationError] = []
+    for item in items:
+        try:
+            records.append(SearchRecord.model_validate(item))
+        except ValidationError as exc:
+            errors.append(exc)
+    if items and not records:
+        # Failing keeps the catalog's previous records; a schema mismatch must not empty it.
+        raise ValueError(f"{origin}: none of its {len(items)} records is valid") from errors[0]
+    if errors:
+        log.warning("search sync: %s: skipping %d invalid records; first: %s", origin, len(errors), errors[0])
+    return records
 
 
 def catalog_sources(records_dir: Optional[Path], live: list[Source]) -> Callable[[], list[Source]]:
