@@ -1,0 +1,17 @@
+# The PR title must be a Conventional Commit. The release reads the title
+# of the PR that is merged into main to select the version increase.
+name: PR title
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+    branches: [main, develop]
+
+permissions:
+  contents: read
+
+jobs:
+  title:
+    uses: mism-center/.github/.github/workflows/pr-title.yml@ci/shared-workflows
+    with:
+      shared-ref: ci/shared-workflows

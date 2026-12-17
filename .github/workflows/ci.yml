@@ -1,0 +1,45 @@
+# CI. The shared workflows in mism-center/.github contain the logic.
+#
+# An image is pushed only on develop, or on a PR with the publish-image label.
+name: CI
+
+on:
+  pull_request:
+    branches: [develop, main]
+    types: [opened, synchronize, reopened, labeled]
+  push:
+    branches: [develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  python:
+    uses: mism-center/.github/.github/workflows/ci-python.yml@ci/shared-workflows
+    with:
+      python-version: "3.11"
+      # The repository has no tests. The import finds a missing dependency
+      # or a broken import. It does not need Qdrant or the LLM service.
+      run: |
+        pip install -r requirements.txt
+        PYTHONPATH=cairns python -c "import app.main"
+
+  chart:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: helm repo add qdrant https://qdrant.github.io/qdrant-helm
+      - run: bash scripts/helm_check.sh
+
+  image:
+    needs: python
+    uses: mism-center/.github/.github/workflows/image.yml@ci/shared-workflows
+    with:
+      image: mismplatform/cairns-api
+      dockerfile: docker/Dockerfile
+    secrets: inherit
